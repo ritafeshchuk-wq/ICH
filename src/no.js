@@ -41,10 +41,19 @@ const rbox = (cx, cy, w, h, angDeg) => { const a = angDeg * Math.PI / 180, c = M
 const LAY = { cab: 'НО_Кабель', cas: 'НО_Футляры', pole: 'НО_Опоры', pname: 'НО_Номера опор', pk: 'НО_Пикеты', len: 'НО_Длины', comp: 'НО_Состав труб', otm: 'НО_Отметки',
   sheet: 'Лист_Рамка и штамп', txt: 'Лист_Текст', sec: 'Лист_Разрез траншеи', hint: 'Defpoints' };
 const SES_COL = [1, 30, 3, 5, 6, 8];
+const countOf = n => Number.isSafeInteger(+n) && +n > 0 ? +n : null;
+const metric = n => {
+  const v = Number(String(n ?? '').trim().replace(',', '.'));
+  return Number.isFinite(v) && v > 0 ? v : null;
+};
+const warn = (D, msg) => { if (!D.warnings) D.warnings = []; if (!D.warnings.includes(msg)) D.warnings.push(msg); };
+
 
 function drawNO(D, m, opt) {
   opt = opt || {};
-  const PL = new Placer(), nk = Math.max(1, Math.round(+opt.ncab || 1));
+  const PL = new Placer(), nk = countOf(opt.ncab), issues = new Map();
+  const issue = (name, what) => { if (!issues.has(name)) issues.set(name, []); issues.get(name).push(what); };
+  const id = p => p.pk || p.n, ends = e => id(e.a) + '–' + id(e.b);
   // трасса и точки — препятствия для подписей
   m.edges.forEach(e => { const n = Math.max(1, Math.ceil(e.len / 0.7)); for (let i = 0; i <= n; i++) { const x = e.a.x + (e.b.x - e.a.x) * i / n, y = e.a.y + (e.b.y - e.a.y) * i / n; PL.add([x - 0.12, y - 0.12, x + 0.12, y + 0.12]); } });
   m.poles.forEach(p => PL.add([p.x - 0.55, p.y - 0.55, p.x + 0.55, p.y + 0.55]));
@@ -61,7 +70,7 @@ function drawNO(D, m, opt) {
   m.poles.forEach(p => {
     const h = 0.8, cand = [[135, 2], [45, 0], [225, 2], [315, 0], [90, 1], [270, 1], [180, 2], [0, 0]]; let best = null;
     for (const r of [1.15, 1.9, 2.8]) { for (const [a, al] of cand) { const x = p.x + r * Math.cos(a * Math.PI / 180), y = p.y + r * Math.sin(a * Math.PI / 180), b = tbox(p.name, x, y, h, al); if (!PL.hit(b)) { best = [x, y, al, b, r]; break; } } if (best) break; }
-    if (!best) { const x = p.x - 1.15 * 0.7, y = p.y + 1.15 * 0.7; best = [x, y, 2, tbox(p.name, x, y, h, 2), 1.15]; }
+    if (!best) { issue('Возможное наложение номера опоры', p.name); const x = p.x - 1.15 * 0.7, y = p.y + 1.15 * 0.7; best = [x, y, 2, tbox(p.name, x, y, h, 2), 1.15]; }
     PL.add(best[3]); D.text(LAY.pname, p.name, best[0], best[1], h, 0, best[2], 7);
     if (best[4] > 1.2) D.line(LAY.pname, p.x, p.y, best[0], best[1] - 0.45, 7);
   });
@@ -71,20 +80,20 @@ function drawNO(D, m, opt) {
     const s = String(p.pk || p.n), h = 0.4, isPole = p.code === m.net.pole; if (!isPole) D.circle(LAY.pk, p.x, p.y, 0.08, 6);
     let best = null;
     for (const r of [isPole ? 0.85 : 0.5, 1.2, 1.9, 2.7]) { for (const a of [45, 135, 315, 225, 90, 270, 0, 180]) { const dx = Math.cos(a * Math.PI / 180), dy = Math.sin(a * Math.PI / 180), al = dx > 0.3 ? 0 : dx < -0.3 ? 2 : 1, x = p.x + r * dx, y = p.y + r * dy, b = tbox(s, x, y, h, al); if (!PL.hit(b)) { best = [x, y, al, b, r]; break; } } if (best) break; }
-    if (!best) return;
+    if (!best) { issue('Не помещается номер пикета', id(p)); return; }
     PL.add(best[3]); D.text(LAY.pk, s, best[0], best[1], h, 0, best[2], 6);
     if (best[4] > 1.0) D.line(LAY.pk, p.x, p.y, best[2] === 0 ? best[3][0] : best[2] === 2 ? best[3][2] : best[0], best[1] - (best[1] > p.y ? 0.28 : -0.28), 6);
   });
   // длины отрезков: вдоль линии, если помещается; иначе — на полке с выноской
   if (opt.dims !== false) m.edges.slice().sort((a, b) => b.len - a.len).forEach(e => {
-    if (e.len < 0.05) return;
+    if (e.len < 0.05) { issue('Длина короче 5 см без подписи, пикеты', ends(e)); return; }
     const a = [e.a.x, e.a.y], b = [e.b.x, e.b.y], mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, u = unit(a, b), nrm = [-u[1], u[0]];
     let ang = Math.atan2(u[1], u[0]) * 180 / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
-    const short = f2(e.len), full = nk + 'к.L=' + short, s = opt.dimStyle === 'full' || nk > 1 ? full : short, h = 0.5, w = TW(s, h);
+    const short = f2(e.len), full = nk + 'к.L=' + short, s = nk && (opt.dimStyle === 'full' || nk > 1) ? full : short, h = 0.5, w = TW(s, h);
     if (e.len >= w + 0.3) for (const sd of [1, -1]) { const x = mx + nrm[0] * 0.55 * sd, y = my + nrm[1] * 0.55 * sd, bs = along(x, y, w, h, ang); if (!bs.some(q => PL.hit(q))) { bs.forEach(q => PL.add(q)); D.text(LAY.len, s, x, y, h, ang, 1, 5); return; } }
     let best = null;
     for (const r of [1.5, 2.3, 3.2, 4.3, 5.5, 7, 9, 11.5]) { for (const sd of [1, -1]) for (const t of [0, 1.4, -1.4]) { const x = mx + nrm[0] * r * sd + u[0] * t, y = my + nrm[1] * r * sd + u[1] * t, al = x >= mx ? 0 : 2, bx = tbox(s, x, y, h, al); if (!PL.hit(bx)) { best = [x, y, al, bx]; break; } if (best) break; } if (best) break; }
-    if (!best) { const x = mx + nrm[0] * 1.5, y = my + nrm[1] * 1.5; best = [x, y, 0, tbox(s, x, y, h, 0)]; }
+    if (!best) { issue('Возможное наложение длины, пикеты', ends(e)); const x = mx + nrm[0] * 1.5, y = my + nrm[1] * 1.5; best = [x, y, 0, tbox(s, x, y, h, 0)]; }
     PL.add(best[3]); D.text(LAY.len, s, best[0], best[1], h, 0, best[2], 5);
     const yl = best[1] - 0.6 * h; D.line(LAY.len, best[3][0], yl, best[3][2], yl, 5); D.line(LAY.len, mx, my, best[2] === 0 ? best[3][0] : best[3][2], yl, 5);
   });
@@ -93,22 +102,158 @@ function drawNO(D, m, opt) {
     if (!r.comp) return;
     const c = r.pts.map(p => [p.x, p.y]); let bi = 1, bl = -1;
     for (let i = 1; i < c.length; i++) { const l = Math.hypot(c[i][0] - c[i - 1][0], c[i][1] - c[i - 1][1]); if (l > bl) { bl = l; bi = i; } }
-    const s = r.comp.n + 'ПНД d' + r.comp.d + (r.cas ? ' (футляр)' : ''), h = 0.6, w = TW(s, h); if (bl < w + 0.4) return;
+    const s = r.comp.n + '×d' + r.comp.d + (r.cas ? ' (футляр)' : ''), h = 0.6, w = TW(s, h);
+    const ref = id(r.pts[0]) + '–' + id(r.pts[r.pts.length - 1]);
     const a = c[bi - 1], b = c[bi], u = unit(a, b), nrm = [-u[1], u[0]]; let ang = Math.atan2(u[1], u[0]) * 180 / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
-    for (const sd of [-1, 1]) for (const d of [0.65, 1.4]) { const x = (a[0] + b[0]) / 2 + nrm[0] * d * sd, y = (a[1] + b[1]) / 2 + nrm[1] * d * sd, bs = along(x, y, w, h, ang); if (!bs.some(q => PL.hit(q))) { bs.forEach(q => PL.add(q)); D.text(LAY.comp, s, x, y, h, ang, 1, r.cas ? 5 : 7); return; } }
+    if (bl >= w + 0.4) for (const sd of [-1, 1]) for (const d of [0.65, 1.4]) { const x = (a[0] + b[0]) / 2 + nrm[0] * d * sd, y = (a[1] + b[1]) / 2 + nrm[1] * d * sd, bs = along(x, y, w, h, ang); if (!bs.some(q => PL.hit(q))) { bs.forEach(q => PL.add(q)); D.text(LAY.comp, s, x, y, h, ang, 1, r.cas ? 5 : 7); return; } }
+    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+    for (const dy of [2, -2, 4, -4, 6, -6]) for (const sign of [-1, 1]) {
+      const x = mx + sign * (w / 2 + 1), y = my + dy, box = tbox(s, x, y, h, 1);
+      if (PL.hit(box)) continue;
+      PL.add(box); D.text(LAY.comp, s, x, y, h, 0, 1, r.cas ? 5 : 7);
+      D.line(LAY.comp, mx, my, x - sign * w / 2, box[1], 7);
+      D.line(LAY.comp, box[0], box[1], box[2], box[1], 7); return;
+    }
+    issue('Не помещается состав труб, пикеты', ref);
   });
-  if (opt.marks) pts.forEach(p => { if (p.code === m.net.pole) return; const s = fnum(p.H), b = tbox(s, p.x + 0.3, p.y - 0.5, 0.35, 0); if (!PL.hit(b)) { PL.add(b); D.text(LAY.otm, s, p.x + 0.3, p.y - 0.5, 0.35, 0, 0, 3); } });
+  if (opt.marks) pts.forEach(p => {
+    if (p.code === m.net.pole) return;
+    if (!Number.isFinite(p.H)) { issue('Нет высотной отметки, пикеты', id(p)); return; }
+    const s = fnum(p.H), b = tbox(s, p.x + 0.3, p.y - 0.5, 0.35, 0);
+    if (!PL.hit(b)) { PL.add(b); D.text(LAY.otm, s, p.x + 0.3, p.y - 0.5, 0.35, 0, 0, 3); }
+    else issue('Не помещается отметка, пикеты', id(p));
+  });
+  issues.forEach((items, title) => warn(D, title + ' (' + items.length + ') — ' + items.slice(0, 12).join(', ') + (items.length > 12 ? '…' : '.')));
 }
 
 // ---------- лист: формат по размеру трассы, окно плана ----------
-function sheetNO(m, opt) {
-  const xs = m.points.map(p => p.x), ys = m.points.map(p => p.y), bx = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-  const bw = bx[2] - bx[0] + 16, bh = bx[3] - bx[1] + 16;
-  let F = FORMATS.find(f => f[0] === (opt && opt.fmt)) || FORMATS.find(f => (f[1] - RC - 33) * K >= bw && (f[2] - BB - 13) * K >= bh) || FORMATS[FORMATS.length - 1];
-  const W = F[1], H = F[2], wx0 = 28, wx1 = W - RC - 5, wy0 = BB, wy1 = H - 13;
-  const cx = (bx[0] + bx[2]) / 2, cy = (bx[1] + bx[3]) / 2, X0 = cx - (wx0 + wx1) / 2 * K, Y0 = cy - (wy0 + wy1) / 2 * K;
-  const fits = (wx1 - wx0) * K >= bw - 8 && (wy1 - wy0) * K >= bh - 8;
-  return { fmt: F[0], W, H, X0, Y0, fits, win: [X0 + wx0 * K, Y0 + wy0 * K, X0 + wx1 * K, Y0 + wy1 * K], wmm: [wx0, wy0, wx1, wy1] };
+function sheetsNO(m, opt) {
+  const box = [Infinity, Infinity, -Infinity, -Infinity];
+  m.points.forEach(p => {
+    box[0] = Math.min(box[0], p.x); box[1] = Math.min(box[1], p.y);
+    box[2] = Math.max(box[2], p.x); box[3] = Math.max(box[3], p.y);
+  });
+  if (!box.every(Number.isFinite)) throw new Error('Для компоновки нужны точки с координатами.');
+  // У соседних листов по 12 м от линии совмещения. Подпись на границе видна хотя бы на одном листе.
+  const pad = 12, bw = box[2] - box[0], bh = box[3] - box[1];
+  const [fmt, W, H] = FORMATS.find(f => f[0] === (opt && opt.fmt)) ||
+    FORMATS.find(f => (f[1] - RC - 33) * K >= bw + 2 * pad && (f[2] - BB - 13) * K >= bh + 2 * pad) || FORMATS[2];
+  const wmm = [28, BB, W - RC - 5, H - 13];
+  const dx = (wmm[2] - wmm[0]) * K - 2 * pad, dy = (wmm[3] - wmm[1]) * K - 2 * pad;
+  const nx = Math.max(1, Math.ceil(bw / dx)), ny = Math.max(1, Math.ceil(bh / dy));
+  const x = box[0] - (nx * dx - bw) / 2, y = box[1] - (ny * dy - bh) / 2;
+  const grid = new Map(), key = (i, j) => i + ',' + j;
+  const place = (px, py) => {
+    const i = Math.max(0, Math.min(nx - 1, Math.floor((px - x) / dx)));
+    const j = Math.max(0, Math.min(ny - 1, Math.floor((py - y) / dy)));
+    if (grid.has(key(i, j))) return;
+    const a = x + i * dx, b = y + j * dy;
+    const core = [a, b, a + dx, b + dy], win = [a - pad, b - pad, a + dx + pad, b + dy + pad];
+    const X0 = win[0] - wmm[0] * K, Y0 = win[1] - wmm[1] * K;
+    grid.set(key(i, j), { fmt, W, H, X0, Y0, wmm, win, core, box, fits: true, i, j, page: grid.size + 1 });
+  };
+  // Обход по пикетам. У длинной прямой учитываем и листы, где нет ни одной вершины.
+  const outgoing = new Map();
+  m.edges.forEach(({ a, b }) => {
+    if ((a.pk || a.n) > (b.pk || b.n)) [a, b] = [b, a];
+    if (!outgoing.has(a)) outgoing.set(a, []);
+    outgoing.get(a).push(b);
+  });
+  (m.pickets || m.points).forEach(a => {
+    place(a.x, a.y);
+    for (const b of outgoing.get(a) || []) {
+      const t = [0, 1], cuts = (u, v, start, step) => {
+        for (let k = Math.floor((Math.min(u, v) - start) / step) + 1; start + k * step < Math.max(u, v); k++)
+          t.push((start + k * step - u) / (v - u));
+      };
+      cuts(a.x, b.x, x, dx); cuts(a.y, b.y, y, dy); t.sort((a, b) => a - b);
+      for (let k = 1; k < t.length; k++) if (t[k] - t[k - 1] > 1e-10) {
+        const f = (t[k] + t[k - 1]) / 2;
+        place(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f);
+      }
+    }
+  });
+  const sheets = Array.from(grid.values());
+  sheets.forEach(s => {
+    s.count = sheets.length; s.neighbors = [];
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+      const other = grid.get(key(s.i + i, s.j + j));
+      if (other && other !== s) s.neighbors.push({ i, j, page: other.page });
+    }
+  });
+  return sheets;
+}
+function sheetNO(m, opt) { return sheetsNO(m, opt)[0]; }
+
+// Каждый лист — отдельная модель DXF. Обрезаем копию графики, не координаты или длины исходных рёбер.
+function makeSheetNO(m, lay, o = {}, geo) {
+  const D = new I.Dwg();
+  D.warnings = []; D.geoN = 0;
+  if (geo && geo.G) {
+    const key = lay.win.join(' ');
+    if (!geo.cache || geo.cache.key !== key) {
+      const tmp = new I.Dwg(); I.addGeo(tmp, geo.G, lay.win);
+      geo.cache = { key, e: clipPrims(tmp.e, lay.win), lc: tmp.lc };
+    }
+    D.e = geo.cache.e.slice(); D.lc = Object.assign({}, geo.cache.lc); D.geoN = D.e.length;
+  }
+  const plan = new I.Dwg();
+  drawNO(plan, m, o);
+  (plan.warnings || []).forEach(t => warn(D, t));
+  clipPrims(plan.e, lay.win).forEach(e => D.e.push(e));
+  D.mark('plan', D.geoN);
+  if (!D.box.plan) D.box.plan = lay.win;
+  const from = D.e.length;
+  drawSituation(D, m, lay, geo);
+  drawSheetNO(D, m, o, lay);
+  D.mark('sheet', from);
+  const k = D.e.length;
+  const kind = o.kind || m.net.name;
+  I.drawLineTable(D, Object.assign({}, m, { net: { name: kind + (lay.count > 1 ? ' (весь объект)' : '') } }), lay.X0, lay.Y0 - 30);
+  D.mark('table', k); D.mark('all', 0);
+  return D;
+}
+
+// Врезка — отдельный слой. Малые линии, тексты и точки не копируем в обзорную схему.
+function drawSituation(D, m, lay, geo) {
+  const box = lay.box, cx = (box[0] + box[2]) / 2, cy = (box[1] + box[3]) / 2;
+  const needed = Math.max((box[2] - box[0] + 30) / 168, (box[3] - box[1] + 30) / 142);
+  const scale = [2, 5, 10, 20, 50, 100].find(s => s >= needed) || Math.ceil(needed);
+  const win = [cx - 84 * scale, cy - 71 * scale, cx + 84 * scale, cy + 71 * scale];
+  const x0 = lay.X0 + (lay.W - RC + 88) * K, y0 = lay.Y0 + (lay.H - 88) * K;
+  const project = ([x, y]) => [x0 + (x - cx) * K / scale, y0 + (y - cy) * K / scale];
+  const layer = 'Лист_Ситуационный план';
+  D.situation = false; D.situationScale = scale * 1000;
+  if (geo && geo.G && D.geoN) {
+    const key = win.concat(box).join(' ');
+    if (!geo.overview || geo.overview.key !== key) {
+      const paths = [], cover = [false, false, false, false];
+      I.explode(geo.G, win, e => {
+        if (!e.p) return;
+        clipPrims([e], win).forEach(line => {
+          const first = line.p[0];
+          if (!line.p.some(p => Math.hypot(p[0] - first[0], p[1] - first[1]) >= scale)) return;
+          line.p.forEach(([x, y]) => {
+            if (x < box[0] - 5) cover[0] = true; if (x > box[2] + 5) cover[2] = true;
+            if (y < box[1] - 5) cover[1] = true; if (y > box[3] + 5) cover[3] = true;
+          });
+          paths.push(line);
+        });
+      });
+      geo.overview = { key, paths: paths.length >= 4 && cover.every(Boolean) ? paths : [] };
+    }
+    D.situation = geo.overview.paths.length > 0;
+    geo.overview.paths.forEach(p => D.poly(layer, p.p.map(project), 8, p.closed));
+  }
+  if (!D.situation) warn(D, 'Для ситуационного плана мало данных подосновы. На врезке показана только схема трассы.');
+  m.runs.forEach(r => D.poly(layer, r.pts.map(p => project([p.x, p.y])), 1));
+  if (!m.runs.length) m.points.forEach(p => D.circle(layer, ...project([p.x, p.y]), 0.4, 1));
+  if (lay.count > 1) {
+    const a = Math.max(lay.core[0], win[0]), b = Math.max(lay.core[1], win[1]);
+    const c = Math.min(lay.core[2], win[2]), d = Math.min(lay.core[3], win[3]);
+    D.poly(layer, [[a,b],[c,b],[c,d],[a,d]].map(project), 5, true);
+    D.text(layer, 'Лист ' + lay.page, ...project([(a + c) / 2, d - 4 * scale]), 1.4, 0, 1, 5);
+  }
 }
 const wrap = (s, n) => { const out = []; String(s || '').split(/\n/).forEach(par => { let cur = ''; par.split(/\s+/).forEach(wd => { if (cur && (cur + ' ' + wd).length > n) { out.push(cur); cur = wd; } else cur = cur ? cur + ' ' + wd : wd; }); out.push(cur); }); return out; };
 
@@ -118,50 +263,88 @@ function drawSheetNO(D, m, o, S) {
   const ln = (x1, y1, x2, y2, c, l) => D.line(l || L, X(x1), Y(y1), X(x2), Y(y2), c == null ? 7 : c);
   const rect = (x1, y1, x2, y2, c, l) => D.poly(l || L, [[X(x1), Y(y1)], [X(x2), Y(y1)], [X(x2), Y(y2)], [X(x1), Y(y2)]], c == null ? 7 : c, true);
   const tx = (s, x, y, h, al, c, l) => { if (s != null && String(s) !== '') D.text(l || T, String(s), X(x), Y(y), h * K, 0, al == null ? 1 : al, c == null ? 7 : c); };
-  const nk = Math.max(1, Math.round(+o.ncab || 1)), Ltr = m.edges.reduce((t, e) => t + e.len, 0);
-  // рамка, окно плана
+  const nk = countOf(o.ncab), Ltr = m.edges.reduce((t, e) => t + e.len, 0), multi = S.count > 1;
+  const page = multi ? S.page : o.sheet || 1, total = multi ? S.count : o.sheets || 1;
   rect(0, 0, W, H, 8); rect(20, 5, W - 5, H - 5);
   const w = S.wmm; rect(w[0], w[1], w[2], w[3]);
-  tx('План М1:500', (w[0] + w[2]) / 2, H - 9, 5);
-  if (!S.fits) tx('Трасса не помещается в окно плана на ' + S.fmt + ' в М1:500 — нужен формат больше или разбивка на листы.', (w[0] + w[2]) / 2, w[3] - 6, 3, 1, 1, LAY.hint);
-  // ситуационный план — место под карту
+  tx('План М1:500' + (multi ? '    Лист ' + page + ' из ' + total : ''), (w[0] + w[2]) / 2, H - 9, 4);
+  // Засечки на общей оси совмещения соседних листов. Координаты плана не сдвигаются.
+  const seam = 'Лист_Совмещение';
+  (S.neighbors || []).forEach(({ i, j, page }) => {
+    const [a, b, c, d] = S.core, x = i < 0 ? a : i > 0 ? c : (a + c) / 2;
+    const y = j < 0 ? b : j > 0 ? d : (b + d) / 2;
+    if (!j) for (const edge of [S.win[1], S.win[3]]) D.line(seam, x, edge, x, edge + (edge < y ? 5 : -5), 5);
+    if (!i) for (const edge of [S.win[0], S.win[2]]) D.line(seam, edge, y, edge + (edge < x ? 5 : -5), y, 5);
+    // Вдоль поля за рамкой плана, чтобы подпись не перекрывала трассу.
+    const tx0 = j ? X(i < 0 ? w[0] + 30 : i > 0 ? w[2] - 30 : w[0] + 90) : X(i < 0 ? w[0] - 4 : w[2] + 2.5);
+    const ty0 = j ? Y(j < 0 ? w[1] - 3 : w[3] + 4) : y;
+    D.text(seam, 'См. лист ' + page, tx0, ty0, 1.35, j ? 0 : 90, 1, 5);
+  });
   const rx0 = W - RC, rx1 = W - 9, sy1 = H - 13, sy0 = sy1 - 150;
-  tx('Ситуационный план М1:2000', (rx0 + rx1) / 2, H - 9, 5); rect(rx0, sy0, rx1, sy1);
-  tx('Место под карту: вставьте изображение ситуационного плана', (rx0 + rx1) / 2, (sy0 + sy1) / 2, 3, 1, 8, LAY.hint);
+  tx((D.situation ? 'Ситуационный план' : 'Схема трассы') + (D.situationScale ? ' М1:' + D.situationScale : ''), (rx0 + rx1) / 2, H - 9, 4);
+  rect(rx0, sy0, rx1, sy1);
   // ---- правая колонка: спецификация, итоги, условные обозначения ----
   let y = sy0 - 8;
   const rows = String(o.spec || '').split(/\n/).map(r => r.split(/\s*;\s*/)).filter(r => r.some(Boolean));
-  const spec = rows.length ? rows : [[m.poles.length ? m.poles[0].name + ' – ' + m.poles[m.poles.length - 1].name : '', '', '', String(m.poles.length)]];
-  const cw = [44, 78, 36, 18], cx = [rx0]; cw.forEach(v => cx.push(cx[cx.length - 1] + v));
-  const rh = 7, dh = 12, top = y; tx('Спецификация оборудования', (rx0 + rx1) / 2, y - rh / 2, 3.5); y -= rh; ln(rx0, y, rx1, y);
-  ['№ опор', 'Тип опоры, светильника', 'Тип цоколя', 'Кол.'].forEach((s, i) => tx(s, (cx[i] + cx[i + 1]) / 2, y - rh / 2, 2.5)); y -= rh; ln(rx0, y, rx1, y);
-  spec.forEach(r => { r.forEach((s, i) => { if (i > 3) return; const ls = wrap(s, i === 1 ? 34 : i === 0 ? 18 : 15).slice(0, 3); ls.forEach((t, j) => tx(t, (cx[i] + cx[i + 1]) / 2, y - dh / 2 + (ls.length - 1) * 1.8 - j * 3.6, 2.5)); }); y -= dh; ln(rx0, y, rx1, y); });
-  rect(rx0, y, rx1, top); cx.slice(1, -1).forEach(x => ln(x, top - rh, x, y));
-  // итоги — считаются по съёмке
-  y -= 9; tx('Итоги по съёмке', rx0, y, 3.5, 0); y -= 6.5;
-  const tot = [['Длина траншеи Lтр', f2(Ltr) + ' м'], ['Кабель в траншее', nk + ' шт.' + (o.cable ? ', ' + o.cable : '') + ' — ' + f2(Ltr * nk) + ' м по плану'], ['Опор', String(m.poles.length) + ' шт.']];
-  Object.keys(m.tot).sort().forEach(k => { if (!/не указан/.test(k)) tot.push([k.replace(/^труба /, 'Труба ').replace(/^футляр /, 'Футляр '), f2(m.tot[k]) + ' м']); });
-  const cas = m.edges.filter(e => e.cas).reduce((t, e) => t + e.len, 0); if (cas > 0 && !Object.keys(m.tot).some(k => /^футляр \d/.test(k))) tot.push(['В футлярах', f2(cas) + ' м']);
-  tot.forEach(r => { tx(r[0], rx0 + 2, y, 2.5, 0); tx(r[1], rx1, y, 2.5, 2); ln(rx0, y - 2.3, rx1, y - 2.3, 8); y -= 5.2; });
-  // условные обозначения — только то, что есть на плане
+  if (rows.length) {
+    const cx = [rx0, rx0 + 44, rx0 + 122, rx0 + 158, rx1], rh = 7, dh = 12, top = y;
+    tx('Спецификация оборудования', (rx0 + rx1) / 2, y - rh / 2, 3.5); y -= rh; ln(rx0, y, rx1, y);
+    ['№ опор', 'Тип опоры, светильника', 'Тип цоколя', 'Кол.'].forEach((s, i) => tx(s, (cx[i] + cx[i + 1]) / 2, y - rh / 2, 2.5)); y -= rh; ln(rx0, y, rx1, y);
+    const maxRows = Math.max(0, Math.floor((y - BB - 87 - 5.2 * Object.keys(m.tot).length) / dh));
+    if (rows.length > maxRows) warn(D, 'В спецификацию на листе помещается ' + maxRows + ' из ' + rows.length + ' строк. Нужен отдельный лист спецификации.');
+    rows.slice(0, maxRows).forEach((r, row) => {
+      r.forEach((s, i) => {
+        if (i > 3) { warn(D, 'Лишние столбцы спецификации в строке ' + (row + 1) + '.'); return; }
+        const ls = wrap(s, [23, 42, 18, 8][i]);
+        if (ls.length > 3 || ls.some(t => TW(t, 2.5) > cx[i + 1] - cx[i])) warn(D, 'Проверьте длину текста в строке ' + (row + 1) + ' спецификации.');
+        ls.slice(0, 3).forEach((t, j) => tx(t, (cx[i] + cx[i + 1]) / 2, y - dh / 2 + (Math.min(3,ls.length) - 1) * 1.8 - j * 3.6, 2.5));
+      }); y -= dh; ln(rx0, y, rx1, y);
+    });
+    rect(rx0, y, rx1, top); cx.slice(1, -1).forEach(x => ln(x, top - rh, x, y));
+    y -= 9;
+  }
+  tx(multi ? 'Итоги по всему объекту' : 'Итоги по съёмке', rx0, y, 3.5, 0); y -= 6.5;
+  const tot = [];
+  if (m.edges.length) {
+    tot.push(['Длина траншеи Lтр', f2(Ltr) + ' м']);
+    if (nk) tot.push(['Кабель в траншее', nk + ' шт.' + (o.cable ? ', ' + o.cable : '') + ' — ' + f2(Ltr * nk) + ' м по плану']);
+    else {
+      if (o.cable) tot.push(['Марка кабеля', o.cable]);
+      warn(D, 'Не задано количество кабелей в траншее. Суммарная длина кабеля не рассчитана.');
+    }
+  }
+  if (m.poles.length) tot.push(['Опор', String(m.poles.length) + ' шт.']);
+  Object.keys(m.tot).sort().forEach(k => tot.push([k.replace(/^труба /, 'Труба ').replace(/^футляр /, 'Футляр '), f2(m.tot[k]) + ' м']));
+  tot.forEach(r => {
+    if (y < BB + 46) { warn(D, 'Не все итоги помещаются на листе. Полный состав приведён в ведомости.'); return; }
+    if (TW(r[0]+r[1],2.5) > rx1 - rx0 - 4) warn(D, 'Проверьте наложение подписей в итогах по съёмке.');
+    tx(r[0], rx0 + 2, y, 2.5, 0); tx(r[1], rx1, y, 2.5, 2); ln(rx0, y - 2.3, rx1, y - 2.3, 8); y -= 5.2;
+  });
   y -= 6; tx('Условные обозначения', rx0, y, 3.5, 0); y -= 7;
-  const lx = rx0 + 2, item = (draw, s) => { draw(y); tx(s, lx + 20, y, 2.5, 0); y -= 6; };
-  item(yy => ln(lx, yy, lx + 16, yy, 1, LAY.cab), '— кабель' + (o.pipe ? ' в трубе (' + o.pipe.replace(/^Труба\s*/i, '') + ')' : ''));
-  if (m.edges.some(e => e.cas)) item(yy => rect(lx, yy - 1, lx + 16, yy + 1, 5, LAY.cas), '— кабель в футляре');
-  if (m.poles.length) item(yy => { D.circle(LAY.pole, X(lx + 8), Y(yy), 0.9 * K * 2, 7); D.circle(LAY.pole, X(lx + 8), Y(yy), 0.45 * K * 2, 7); tx(m.poles[0].name, lx + 11, yy + 0.3, 1.6, 0); }, '— опора и её номер по проекту');
-  item(yy => { D.circle(LAY.pk, X(lx + 6), Y(yy), 0.16, 6); tx('12', lx + 8, yy + 0.8, 1.2, 0, 6, LAY.pk); }, '— пикет (точка съёмки), номер по каталогу координат');
-  item(yy => { ln(lx, yy - 1, lx + 16, yy - 1, 1, LAY.cab); tx(nk > 1 || o.dimStyle === 'full' ? nk + 'к.L=2.73' : '2.73', lx + 8, yy + 0.8, 1.4, 1, 5, LAY.len); }, '— длина отрезка между пикетами, м' + (nk > 1 || o.dimStyle === 'full' ? ' (' + nk + 'к — кабелей в траншее)' : ''));
+  const legend = 'Лист_Условные обозначения', lx = rx0 + 2, item = (draw, s) => { draw(y); tx(s, lx + 20, y, 2.5, 0); y -= 6; };
+  if (m.edges.some(e => !e.cas)) item(yy => ln(lx, yy, lx + 16, yy, 1, legend), '— трасса кабеля');
+  if (m.edges.some(e => e.cas)) item(yy => rect(lx, yy - 1, lx + 16, yy + 1, 5, legend), '— кабель в футляре');
+  if (m.poles.length) item(yy => { D.circle(legend, X(lx + 8), Y(yy), 0.9 * K * 2, 7); D.circle(legend, X(lx + 8), Y(yy), 0.45 * K * 2, 7); }, '— опора');
+  if (o.nums !== false && m.points.length) item(yy => { D.circle(legend, X(lx + 6), Y(yy), 0.16, 6); tx('1', lx + 8, yy + 0.8, 1.2, 0, 6, legend); }, '— пикет, номер по каталогу координат');
+  if (o.dims !== false && m.edges.length) item(yy => {
+    ln(lx, yy - 1, lx + 16, yy - 1, 1, legend);
+    tx((nk && (nk > 1 || o.dimStyle === 'full') ? nk + 'к.L=' : '') + f2(m.edges[0].len), lx + 8, yy + 0.8, 1.4, 1, 5, legend);
+  }, '— длина отрезка между пикетами, м');
   // ---- нижняя полоса: разрезы траншеи, примечания, штамп ----
   const sx1 = W - 5, sx0 = sx1 - 126, st = 118;
-  tx('Lтр = ' + f2(Ltr) + ' м', sx1 - 2, st + 3.6, 4, 2); if (o.sign) tx(o.sign, sx0 + 2, st + 3.6, 4, 0);
+  if (m.edges.length) tx((multi ? 'Весь объект   ' : '') + 'Lтр = ' + f2(Ltr) + ' м', sx1 - 2, st + 3.6, 4, 2); if (o.sign) tx(o.sign, sx0 + 2, st + 3.6, 4, 0);
   const R = [10, 26, 14, 14, 7, 7, 7, 7, 7, 7, 7]; let yy = st; const ys = [st]; R.forEach(h => { yy -= h; ys.push(yy); });
   rect(sx0, ys[ys.length - 1], sx1, st); ys.slice(1, -1).forEach((v, i) => ln(sx0, v, i === 4 ? sx0 + 76 : sx1, v));   // «Согласование» — ячейка на две строки
   tx(o.org, (sx0 + sx1) / 2, (ys[0] + ys[1]) / 2, 4);
-  const tl = wrap(o.object || 'Исполнительный чертёж сети наружного освещения', 64).slice(0, 7); tl.forEach((s, i) => tx(s, (sx0 + sx1) / 2, (ys[1] + ys[2]) / 2 + (tl.length - 1) * 1.7 - i * 3.4, 2.4));
+  const title = 'Исполнительный чертёж ' + (o.kind || 'кабельной трассы');
+  const objLines = wrap([title, o.object].filter(Boolean).join('\n'), 64);
+  if (objLines.length > 7 || objLines.some(t => t.length > 69)) warn(D, 'Название объекта не помещается в штамп полностью.');
+  if (TW(o.org || '', 4) > 123 || TW(o.designer || '', 2.5) > 37) warn(D, 'Проверьте ширину наименования организации в штампе.');
+  const tl = objLines.slice(0, 7); tl.forEach((s, i) => tx(s, (sx0 + sx1) / 2, (ys[1] + ys[2]) / 2 + (tl.length - 1) * 1.7 - i * 3.4, 2.4));
   ln(sx1 - 44, ys[2], sx1 - 44, ys[3]); ln(sx1 - 22, ys[2], sx1 - 22, ys[3]);
   tx('Проектная организация: ' + (o.designer || ''), sx0 + 2, ys[2] - 4.5, 2.5, 0); tx('№ пр: ' + (o.projNo || ''), sx0 + 2, ys[2] - 10, 2.5, 0);
-  tx('Лист ' + (o.sheet || '1'), sx1 - 33, (ys[2] + ys[3]) / 2, 2.5); tx('Листов ' + (o.sheets || '1'), sx1 - 11, (ys[2] + ys[3]) / 2, 2.5);
-  ln(sx0 + 63, ys[3], sx0 + 63, ys[4]); wrap(o.insp || 'Административная инспекция', 26).slice(0, 2).forEach((s, i) => tx(s, sx0 + 2, ys[3] - 4.5 - i * 5, 2.5, 0));
+  tx('Лист ' + page, sx1 - 33, (ys[2] + ys[3]) / 2, 2.5); tx('Листов ' + total, sx1 - 11, (ys[2] + ys[3]) / 2, 2.5);
+  ln(sx0 + 63, ys[3], sx0 + 63, ys[4]); wrap(o.insp || '', 26).slice(0, 2).forEach((s, i) => tx(s, sx0 + 2, ys[3] - 4.5 - i * 5, 2.5, 0));
   tx('Ордер № ' + (o.order || ''), sx0 + 65, ys[3] - 4.5, 2.5, 0); tx('на право производства работ', sx0 + 65, ys[3] - 9.5, 2.5, 0);
   ln(sx0 + 47, ys[4], sx0 + 47, ys[ys.length - 1]); ln(sx0 + 76, ys[4], sx0 + 76, ys[ys.length - 1]); ln(sx0 + 111, ys[6], sx0 + 111, ys[ys.length - 1]);
   tx('Стр-во начато', sx0 + 2, (ys[4] + ys[5]) / 2, 2.5, 0); tx(o.yStart, sx0 + 61.5, (ys[4] + ys[5]) / 2, 2.5);
@@ -169,45 +352,72 @@ function drawSheetNO(D, m, o, S) {
   tx('Согласование с', sx0 + 101, ys[4] - 4, 2.5); tx('ОПС ' + (o.ops || ''), sx0 + 101, ys[4] - 9.5, 2.5);
   ['Должность', 'Подпись', 'Фамилия', 'Дата'].forEach((s, i) => tx(s, sx0 + [23.5, 61.5, 93.5, 118.5][i], (ys[6] + ys[7]) / 2, 2.5));
   [[o.post1, o.name1], [o.post2, o.name2], [o.post3, o.name3]].forEach((r, i) => { tx(r[0], sx0 + 2, (ys[7 + i] + ys[8 + i]) / 2, 2.5, 0); tx(r[1], sx0 + 78, (ys[7 + i] + ys[8 + i]) / 2, 2.5, 0); });
-  // примечания
-  const dep = String(o.depth || '0,7').replace('.', ','), notes = [];
-  notes.push('Трасса КЛ проложена на глубине ' + dep + ' м от поверхности.');
-  notes.push('Исполнительная съёмка выполнена электронным тахеометром' + (o.device ? ' ' + o.device : '') + '.');
-  notes.push('Система координат местная г. Москвы. Система высот Балтийская.');
+  // Только введённые или измеренные данные. Тип прибора, материал и покрытие из названия сети не следуют.
+  const notes = [];
+  const declared = pipeDiameter(o.pipe), pipes = m.runs.filter(r => !r.cas);
+  if (o.pipe && pipes.length && declared && pipes.every(r => r.comp && r.comp.d === declared))
+    notes.push('Обозначение трубы — ' + o.pipe + '.');
+  else if (o.pipe && pipes.length && !declared) warn(D, 'Для сверки трубы укажите диаметр, например d63. Обозначение из поля не перенесено.');
+  if (o.device) notes.push('Прибор — ' + o.device + '.');
+  if (o.cable) notes.push('Марка кабеля — ' + o.cable + '.');
+  if (metric(o.depth)) notes.push('Глубина до оси, м — ' + String(o.depth).replace('.', ',') + '.');
+  if (metric(o.trenchW)) notes.push('Ширина траншеи, м — ' + String(o.trenchW).replace('.', ',') + '.');
   String(o.notes || '').split(/\n/).filter(s => s.trim()).forEach(s => notes.push(s.trim()));
-  notes.push('Приложение: каталог координат пикетов.');
-  const nx = sx0 - 100; let ny = 60; tx('Примечания', nx, ny + 6, 3.5, 0);
-  notes.forEach((s, i) => wrap((i + 1) + '. ' + s, 52).forEach(t => { tx(t, nx, ny, 2.4, 0); ny -= 4; }));
-  // разрезы траншеи: обычный и в футляре (если есть)
-  const hasCas = m.edges.some(e => e.cas), casD = (m.runs.find(r => r.cas && r.comp) || {}).comp;
-  tx('Разрезы траншеи', 28 + 60, st + 1, 4);
-  section(D, S, 34, o, { title: 'под тротуаром и газоном' });
-  if (hasCas) section(D, S, 34 + 95, o, { title: 'в футляре (под проезжей частью)', cas: casD ? casD.d : 110 });
+  const nx = sx0 - 105; let ny = st - 9;
+  if (notes.length) tx('Примечания', nx, ny + 6, 3.5, 0);
+  notes.forEach((s, i) => wrap((i + 1) + '. ' + s, 56).forEach(t => {
+    if (ny < 9 || t.length > 60) { warn(D, 'Примечания не помещаются на листе полностью.'); return; }
+    tx(t, nx, ny, 2.4, 0); ny -= 4;
+  }));
+  drawSections(D, S, m, o, nx);
 }
-// разрез траншеи М 1:10: ширина, глубина, песок, труба и кабель
-function section(D, S, x0, o, opt) {
-  const X = v => S.X0 + v * K, Y = v => S.Y0 + v * K, L = LAY.sec;
-  const ln = (x1, y1, x2, y2, c) => D.line(L, X(x1), Y(y1), X(x2), Y(y2), c == null ? 7 : c), tx = (s, x, y, h, al, c) => D.text(L, String(s), X(x), Y(y), h * K, 0, al == null ? 1 : al, c == null ? 7 : c);
-  const dep = I.num(o.depth) || 0.7, wd = I.num(o.trenchW) || 0.3, pd = (/(\d{2,3})\s*мм/.exec(o.pipe || '') || /(\d{2,3})/.exec(o.pipe || '') || [0, 63])[1] / 1000, cd = opt.cas ? opt.cas / 1000 : 0;
-  const sc = 100, g = 104, w = wd * sc, bot = g - (dep + 0.1 + Math.max(pd, cd) / 2) * sc, xa = x0 + 12, xb = xa + w, cxm = (xa + xb) / 2, cy = g - dep * sc;
-  tx(opt.title, cxm + 10, g + 8, 2.6);
-  ln(xa - 12, g, xa, g); ln(xb, g, xb + 12, g); for (let i = 0; i < 4; i++) { ln(xa - 11 + i * 3, g, xa - 13 + i * 3, g - 2, 8); ln(xb + 2 + i * 3, g, xb + i * 3, g - 2, 8); }
-  ln(xa, g, xa, bot); ln(xb, g, xb, bot); ln(xa, bot, xb, bot);
-  const sand = Math.min(g - 3, cy + Math.max(pd, cd) * sc / 2 + 10); ln(xa, sand, xb, sand, 8);
-  for (let i = 0; i < 5; i++) for (let j = 0; j < 3; j++) { const px = xa + 3 + i * (w - 6) / 4, py = bot + 2 + j * (sand - bot - 4) / 2; if (Math.hypot(px - cxm, py - cy) > Math.max(pd, cd) * sc / 2 + 1) D.circle(L, X(px), Y(py), 0.08, 8); }
-  if (cd) D.circle(L, X(cxm), Y(cy), cd * sc / 2 * K, 5);
-  D.circle(L, X(cxm), Y(cy), pd * sc / 2 * K, 1); D.circle(L, X(cxm), Y(cy), 0.9 * K, 1);
-  const lx = xb + 16; let ly = cy + 9;
-  const lab = (s, tx0, ty0) => { ln(tx0, ty0, lx - 1, ly - 1.6); ln(lx - 1, ly - 1.6, lx + 0.7 * 2.4 * s.length * 0.9, ly - 1.6); tx(s, lx, ly, 2.4, 0); ly -= 6; };
-  tx('Уровень земли', xb + 13, g + 1.8, 2.2, 0);
-  if (cd) lab('Труба %%c' + opt.cas + 'мм (футляр)', cxm + cd * sc / 2 * 0.7, cy + cd * sc / 2 * 0.7);
-  lab(o.pipe || 'Труба ПЭ %%c63мм', cxm + pd * sc / 2 * 0.7, cy + pd * sc / 2 * 0.7);
-  lab('Кабель ' + (o.cable || ''), cxm, cy);
-  lab('Песок', xb - 2, bot + 3);
-  // размеры: глубина до кабеля и ширина траншеи, мм
-  ln(xa - 7, g, xa - 7, cy); ln(xa - 8.5, g, xa - 5.5, g); ln(xa - 8.5, cy, xa - 5.5, cy); ln(xa - 7, cy, cxm, cy, 8);
-  D.text(L, String(Math.round(dep * 1000)), X(xa - 9), Y((g + cy) / 2), 2.4 * K, 90, 1, 7);
-  ln(xa, bot - 5, xb, bot - 5); ln(xa, bot - 6.5, xa, bot - 3.5); ln(xb, bot - 6.5, xb, bot - 3.5); tx(String(Math.round(wd * 1000)), cxm, bot - 8.5, 2.4);
+
+// Диаметр только при явном обозначении. Числа из «ПЭ 100» и «SDR 13,6» не являются диаметром.
+function pipeDiameter(pipe) {
+  const match = /(?:[ø⌀∅]|%%c|(?:^|[^а-яa-z])[dд])\s*=?\s*(\d{2,4})(?!\d)/i.exec(pipe || '') ||
+    /(?:^|\s)(\d{2,4})\s*мм/i.exec(pipe || '') || /^(\d{2,4})$/.exec(String(pipe || '').trim());
+  return match && +match[1];
+}
+function drawSections(D, S, m, o, end) {
+  if (!m.edges.length) return;
+  const depth = metric(o.depth), width = metric(o.trenchW);
+  const manual = pipeDiameter(o.pipe), types = new Map();
+  m.runs.forEach(r => {
+    const c = r.comp;
+    if (!r.cas && c && manual && manual !== c.d) warn(D, 'Диаметр из поля «Труба» не совпадает с кодом d' + c.d + '. На разрезе принят код съёмки.');
+    const d = c ? c.d : !r.cas ? manual : null, n = c ? c.n : null;
+    if (!countOf(d) || !countOf(n)) {
+      warn(D, 'Нет полного состава ' + (r.cas ? 'футляра' : 'трубы') + '. Разрез этого участка не построен.'); return;
+    }
+    const label = (r.cas ? 'Футляр ' : 'Труба ') + n + '×d' + d + ' мм';
+    types.set(label, { d, n, cas: r.cas });
+  });
+  if (!depth || !width) { warn(D, 'Разрез траншеи не построен. Укажите глубину до оси и ширину траншеи в метрах.'); return; }
+  if (!types.size) return;
+  const X = v => S.X0 + v * K, Y = v => S.Y0 + v * K, layer = LAY.sec;
+  const line = (x, y, a, b) => D.line(layer, X(x), Y(y), X(a), Y(b), 7);
+  const text = (s, x, y, h, ang) => D.text(layer, s, X(x), Y(y), h * K, ang || 0, 1, 7);
+  const slots = Math.min(types.size, Math.floor((end - 32) / 80));
+  const size = Math.min(115, (end - 32) / slots);
+  let i = 0;
+  types.forEach(({ d, n, cas }, label) => {
+    if (i >= slots) { warn(D, 'На листе недостаточно места для всех разрезов траншеи.'); return; }
+    if (n * d > width * 1000 + 1e-6 || d / 2 >= depth * 1000) {
+      warn(D, label + ' — размещение в один ряд не подходит для заданных размеров траншеи. Уточните разрез.'); return;
+    }
+    const cx = 30 + size * (i++ + 0.5), w = size - 34, a = cx - w / 2, b = cx + w / 2;
+    const y = 98, axis = 40, rad = Math.min(13, d * w / (2000 * width));
+    text('Схема разреза траншеи', cx, 115, 3.1);
+    text(label, cx, 108, 2.7);
+    line(a - 9, y, a, y); line(b, y, b + 9, y);
+    line(a, y, a, axis - 14); line(b, y, b, axis - 14);
+    for (let k = 0; k < n; k++) D.circle(layer, X(cx + (2 * k - n + 1) * rad), Y(axis), rad * K, cas ? 5 : 1);
+    line(a - 6, y, a - 6, axis); line(a - 8, axis, a - 4, axis);
+    text(String(Math.round(depth * 1000)), a - 10, (y + axis) / 2, 2.4, 90);
+    line(a, 21, b, 21); line(a, 19, a, 23); line(b, 19, b, 23);
+    text(String(Math.round(width * 1000)), cx, 17, 2.4);
+    text('Условно, размеры в мм', cx, 10, 2.2);
+  });
 }
 // геоподоснова обрезается по окну плана: линии не выходят на штамп и поля листа
 function clipPrims(E, w) {
@@ -220,15 +430,26 @@ function clipPrims(E, w) {
       if (c === c0) { x0 = x; y0 = y; c0 = code(x0, y0); } else { x1 = x; y1 = y; c1 = code(x1, y1); } }
     return null; };
   E.forEach(e => {
-    if (e.t === 'T' || e.t === 'C') { if (e.x >= w[0] && e.x <= w[2] && e.y >= w[1] && e.y <= w[3]) out.push(e); return; }
+    if (e.t === 'T') {
+      // Проверяем всю строку с учётом точки привязки и угла, а не только начало.
+      const a = e.ang * Math.PI / 180, width = TW(e.s, e.h);
+      const dx = (1 - e.al) * width / 2, dy = e.v === 3 ? -e.h / 2 : e.v === 0 || e.v === 1 ? e.h / 2 : 0;
+      const b = rbox(e.x + dx * Math.cos(a) - dy * Math.sin(a), e.y + dx * Math.sin(a) + dy * Math.cos(a), width, 1.2 * e.h, e.ang);
+      if (!code(b[0], b[1]) && !code(b[2], b[3])) out.push(e);
+      return;
+    }
+    if (e.t === 'C') {
+      if (!code(e.x - e.r, e.y - e.r) && !code(e.x + e.r, e.y + e.r)) out.push(e);
+      return;
+    }
     if (!e.p) { out.push(e); return; }
     if (e.p.every(q => !code(q[0], q[1]))) { out.push(e); return; }
     const pts = e.closed ? e.p.concat([e.p[0]]) : e.p; let run = null;
     for (let i = 1; i < pts.length; i++) { const r = seg(pts[i - 1], pts[i]);
-      if (!r) { run = null; continue; }
+      if (!r || (r[0][0] === r[1][0] && r[0][1] === r[1][1])) { run = null; continue; }
       if (run && run[run.length - 1][0] === r[0][0] && run[run.length - 1][1] === r[0][1]) run.push(r[1]); else { run = [r[0], r[1]]; out.push(Object.assign({}, e, { t: 'P', p: run, closed: false })); } }
   });
   return out;
 }
-Object.assign(I, { clipPrims, numberPickets, drawNO, sheetNO, drawSheetNO, NO_LAYERS: LAY });
+Object.assign(I, { clipPrims, numberPickets, drawNO, sheetNO, sheetsNO, makeSheetNO, drawSheetNO, NO_LAYERS: LAY });
 })();

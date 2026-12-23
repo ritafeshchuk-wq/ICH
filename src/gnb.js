@@ -8,14 +8,14 @@ const f1 = v => rnd(v, 1).toFixed(1), f2 = v => rnd(v, 2).toFixed(2), f3 = v => 
 
 // настройки перехода по умолчанию — как в принятых ИЧ
 const GNB_DEFAULT = {
-  no: '', n: 19, d: 110, sdr: '13.6', mat: 'ПЭ 100', gost: 'ГОСТ 18599-2001', dskv: 700,
+  confirmed: false, no: '', n: 19, d: 110, sdr: '13.6', mat: 'ПЭ 100', gost: 'ГОСТ 18599-2001', dskv: 700,
   reverse: false, chain: 0, groundA: '', groundB: '', pit: 0.70, dcorr: '',
   cables: '', cover: '', cross: '',
   projPlan: '', projArc: '',
   // протокол бурения
   city: 'г. Москва', protDate: '', pilot: 90, reams: '200, 400', reamer: 'Кодиак', locator: 'F-2', sonde: 'FX (серый)', rod: 3.05, dStart: '', dEnd: '',
   // штамп
-  org: '', object: '', customer: 'ГКУ "ДКР"', order: '', designer: '', ops: '', yStart: '', yEnd: '', insp: 'Административная инспекция',
+  org: '', object: '', customer: '', order: '', designer: '', ops: '', yStart: '', yEnd: '', insp: 'Административная инспекция',
   chief: '', pm: '', geod: '', chiefPost: 'Гл.инженер', pmPost: 'Рук.проекта', geodPost: 'Геодезист'
 };
 
@@ -39,24 +39,42 @@ function buildGnb(P, g) {
   if (!chains.length) throw new Error('В съёмке нет перехода ГНБ: нужны точки 4028 с глубиной в номере («2-1.36»).');
   const ci = Math.min(Math.max(+g.chain || 0, 0), chains.length - 1);
   let ch = chains[ci].map(p => Object.assign({}, p));
+  const missing = ch.filter(p => !Number.isFinite(p.H));
+  if (missing.length) throw new Error('В переходе нет отметки H у точек ' + missing.map(p => p.n).join(', ') + '. Для профиля нужны измеренные отметки.');
+  const templatePending = g.confirmed !== true || ['n','d','dskv','rod','pilot'].some(k => !(num(g[k]) > 0)) ||
+    ['mat','sdr','reamer'].some(k => !String(g[k] || '').trim());
+  if (templatePending) warn.push('Параметры шаблона ГНБ не подтверждены. Проверьте трубы, скважину, оборудование, данные бурения и штамп.');
   if (ch[0].x > ch[ch.length - 1].x) ch.reverse();          // нумерация с запада (слева на профиле), как в принятых ИЧ
   if (g.reverse) ch.reverse();
   const d = (num(g.d) || 110) / 1000, Dskv = (num(g.dskv) || 700) / 1000, pit = num(g.pit) != null ? num(g.pit) : 0.70;
   // локатор даёт глубину до оси; верх трубы = земля − глубина + поправка (по умолчанию половина d, округлённая вниз до см: d110 → 0,05)
   const dcorr = num(g.dcorr) != null ? num(g.dcorr) : Math.floor(d * 100 / 2 + 1e-9) / 100;
-  const situ = P.filter(p => /^7\d{2,}$/.test(p.code));
+  const situ = P.filter(p => /^7\d{2,}$/.test(p.code) && Number.isFinite(p.H));
   ch.forEach((p, i) => {
     p.k = i + 1;
-    if (p.dep != null) { p.ground = p.H; p.top = p.H - p.dep + dcorr; p.gsrc = 'съёмка'; return; }
+    if (p.dep != null) { p.ground = p.H; p.top = p.H - p.dep + dcorr; p.gsrc = 'съёмка'; p.gmark = ''; return; }
     p.top = p.H;                                             // приямок: отметка верха трубы снята прямо
     const end = i === 0 || i === ch.length - 1, user = num(i === 0 ? g.groundA : i === ch.length - 1 ? g.groundB : null);
     if (!end) warn.push('т.' + p.n + ' в середине перехода без глубины — отметка принята как верх трубы, земля = верх + ' + fnum(pit) + '.');
-    if (user != null) { p.ground = user; p.gsrc = 'введено'; return; }
+    if (user != null) { p.ground = user; p.gsrc = 'введено'; p.gmark = 'В'; return; }
     const near = situ.filter(q => dist(q, p) < 6).sort((a, b) => dist(a, p) - dist(b, p))[0];
     // точка ситуации рядом с приямком — только если труба под ней не мельче приямка (иначе это не земля над трубой)
-    if (near && end && near.H - p.top >= pit - 1e-9) { p.ground = near.H; p.gsrc = 'т.' + near.n + ' (' + fnum(dist(near, p), 1) + ' м)'; }
-    else { p.ground = p.top + pit; p.gsrc = 'верх + ' + fnum(pit); }
+    if (near && end && near.H - p.top >= pit - 1e-9) { p.ground = near.H; p.gmark = 'С'; p.gsrc = 'т.' + near.n + ' (' + fnum(dist(near, p), 1) + ' м)'; }
+    else { p.ground = p.top + pit; p.gmark = '*'; p.gsrc = 'верх + ' + fnum(pit); }
   });
+  const estimated = ch.filter(p => p.gmark === '*'), nearby = ch.filter(p => p.gmark === 'С');
+  const manual = ch.some(p => p.gmark === 'В'), groundNotes = [];
+  if (estimated.length || nearby.length || manual) groundNotes.push('Без знака — отметка земли измерена в точке.');
+  if (estimated.length) {
+    groundNotes.push('* — расчётная отметка земли, верх трубы + ' + fnum(pit) + ' м.');
+    warn.push('Расчётная земля на профиле в т. ' + estimated.map(p => p.k).join(', ') +
+      ' (верх трубы + ' + fnum(pit) + ' м). Отметки земли и глубины со знаком * требуют проверки по съёмке.');
+  }
+  if (nearby.length) {
+    groundNotes.push('С — отметка соседней точки ситуации.');
+    warn.push('Земля принята по соседним точкам ситуации. ' + nearby.map(p => 'т. ' + p.k + ' — ' + p.gsrc).join(', ') + '.');
+  }
+  if (manual) groundNotes.push('В — отметка земли введена вручную.');
   // в таблицу и в каталог идут округлённые отметки; глубина и уклоны — из них, чтобы цифры на ИЧ сходились между собой
   ch.forEach(p => { p.top = rnd(p.top, 2); p.ground = rnd(p.ground, 2); });
   const segs = [];
@@ -78,7 +96,7 @@ function buildGnb(P, g) {
   // кабели в трубах
   const cables = parseCables(g.cables), used = cables.reduce((t, c) => t + c.k, 0), nP = +g.n || 1;
   if (used > nP) warn.push('Кабелей (' + used + ') больше, чем труб (' + nP + ').');
-  return { kind: 'gnb', chains, ci, pts: ch, segs, Lplan, Lprof, Lexact, dcorr, d, Dskv, minDepth, maxDepth, cables, warn };
+  return { kind: 'gnb', chains, ci, pts: ch, templatePending, groundNotes, segs, Lplan, Lprof, Lexact, dcorr, d, Dskv, minDepth, maxDepth, cables, warn };
 }
 // «9к ВБвШВ 3x16-ЭС», «1кл ОКБ-0,22-24-П-7,0-ВОЛС» — число кабелей и подпись; цвет по назначению
 const NET_COL = [[/-?ЭС\s*$/i, 1], [/-?НО\s*$/i, 6], [/ВОЛС/i, 3], [/-?ОДН\s*$/i, 5]];
@@ -118,7 +136,7 @@ function drillRods(m, g) {
 const LG = { plan: 'ГНБ_трасса', pt: 'ГНБ_точки', otm: 'ГНБ_отметки', dim: 'ГНБ_длины', prof: 'ГНБ_профиль', net: 'ГНБ_труба', grd: 'ГНБ_земля',
   val: 'ГНБ_таблица', crs: 'ГНБ_пересечения', sec: 'ГНБ_сечения', stamp: 'ГНБ_штамп' };
 const K = 5;   // 1:100 на листе 1:500 (1 м = 1 ед. плана)
-const ROWS_G = [['Фактические отметки земли', 10], ['Отметки верха трубы', 10], ['Глубина заложения трубы', 7], ['Расстояние', 7], ['Уклон|Длина', 10],
+const ROWS_G = [['Отметки земли', 10], ['Отметки верха трубы', 10], ['Глубина заложения трубы', 7], ['Расстояние', 7], ['Уклон|Длина', 10],
   ['Материал и диаметр труб', 7], ['Покрытие', 7], ['Контрольные точки', 7]];
 const pipeMark = g => 'Труба ' + (g.mat || 'ПЭ 100') + ' SDR ' + (g.sdr || '13.6') + ' ' + (g.n || 1) + 'd' + (g.d || 110) + ' ' + (g.gost || '');
 const title = g => 'Закрытый переход N' + (g.no || '');
@@ -180,9 +198,16 @@ function drawGnbProfile(D, m, g, X0, Ytop) {
     const x = X(p.st);
     D.line(LG.prof, x, Y(p.ground), x, YB, 7);
     D.line(LG.val, x, ys[0], x, ys[3], 7); D.line(LG.val, x, ys[3], x, ys[5], 7);
-    D.text(LG.val, f2(p.ground), x - 0.9, mid(0), 1.5, 90, 1, 7);
+    const col = p.gmark === '*' ? 1 : p.gmark ? 5 : 7;
+    // Повторяем знак непосредственно над линией на профиле и у каждого зависимого значения в таблице.
+    if (p.gmark) {
+      D.circle(LG.grd, x, Y(p.ground), 0.5, col);
+      const side = p === P[P.length - 1] ? -1 : 1;
+      D.text(LG.grd, f2(p.ground) + p.gmark, x + side, Y(p.ground) + 1.8, 1.4, 0, side > 0 ? 0 : 2, col);
+    }
+    D.text(LG.val, f2(p.ground) + p.gmark, x - 0.9, mid(0), 1.5, 90, 1, col);
     D.text(LG.val, f2(p.top), x - 0.9, mid(1), 1.5, 90, 1, 7);
-    D.text(LG.val, f2(p.depth), x - 0.9, mid(2), 1.5, 90, 1, 7);
+    D.text(LG.val, f2(p.depth) + p.gmark, x - 0.9, mid(2), 1.5, 90, 1, col);
     D.circle(LG.val, x, mid(7), 1.0, 7); D.text(LG.val, String(p.k), x, mid(7), 1.3, 0, 1, 7);
   });
   m.segs.forEach(s => {
@@ -206,7 +231,10 @@ function drawGnbProfile(D, m, g, X0, Ytop) {
     const p = sd < 0 ? P[0] : P[P.length - 1];
     [Y(p.ground) + 3, Y(p.top) - 1].forEach(y => { D.line(LG.sec, x, y, x + sd * 2.2, y, 7); D.text(LG.sec, t, x + sd * 2.2, y + 1.6, 2.5, 0, 1, 7); });
   });
-  return { yb: ys[ys.length - 1], xl, xr, ytop: Y(Hmax) + 4 };
+  let bottom = ys[ys.length - 1];
+  m.groundNotes.forEach(note => D.text(LG.val, note, xl, bottom -= 3, 1.5, 0, 0, note[0] === '*' ? 1 : 7));
+  if (m.templatePending) D.text(LG.val, 'Параметры шаблона ГНБ не подтверждены.', xl, bottom -= 3, 1.5, 0, 0, 1);
+  return { yb: bottom, xl, xr, ytop: Y(Hmax) + 4 };
 }
 
 // упаковка труб в скважине: ближайшие узлы шестиугольной сетки (с центром в узле или в центре треугольника)
@@ -256,6 +284,7 @@ function drawStamp(D, m, g, x0, y0) {
     [10, ['Стр-во закончено: ' + (g.yEnd || ''), 'Масштаб гориз. 1:500']], [7.5, ['Должность', 'Подпись', 'Ф.И.О.', 'Дата']],
     [7.5, [g.chiefPost || '', '', g.chief || '', '']], [7.5, [g.pmPost || '', '', g.pm || '', '']], [7.5, [g.geodPost || '', '', g.geod || '', '']]];
   let y = y0; const xs4 = [0, 26, 47, 85, 107].map(v => x0 + v * k), xs2 = [x0, x0 + 46 * k, x0 + W];
+  if (m.templatePending) D.text(LG.stamp, 'Проверьте параметры шаблона ГНБ', x0, y0 + 5.2, 1.2, 0, 0, 1);
   D.text(LG.stamp, 'Lпл=' + fnum(m.Lplan) + 'м', x0, y0 + 3.4, 1.2, 0, 0, 7); D.text(LG.stamp, 'Lпроф=' + fnum(m.Lprof) + 'м', x0, y0 + 1.6, 1.2, 0, 0, 7);
   D.line(LG.stamp, x0, y, x0 + W, y, 7);
   rows.forEach(([h, v]) => {
@@ -280,8 +309,10 @@ function drawGnb(D, m, g, opt) {
   k = D.e.length;
   const pr = drawGnbProfile(D, m, g, X0, Ytop);
   const xr = pr.xr, R = m.Dskv / 2 * 25;
-  drawSection(D, m, g, X0 + R + 25, pr.ytop + R + 8, '1-1', false);
-  drawSection(D, m, g, xr - R - 25, pr.ytop + R + 8, '2-2', true);
+  const span = Math.max((xr - X0) / 2 - R - 25, R + 35, ...m.cables.map(c => R + 10 + c.s.length * 0.85));
+  const midX = (X0 + xr) / 2, sectionY = pr.ytop + R + 24;
+  drawSection(D, m, g, midX - span, sectionY, '1-1', false);
+  drawSection(D, m, g, midX + span, sectionY, '2-2', true);
   D.mark('profile', k);
   k = D.e.length; drawStamp(D, m, g, xr - 107 * 0.5, pr.yb - 15); D.mark('stamp', k);
   D.mark('all', 0);
@@ -289,11 +320,11 @@ function drawGnb(D, m, g, opt) {
 
 // ---------------- Excel ----------------
 const xe = I.xe;
-function sheetXml(cols, rows, merges, extra) {
+function sheetXml(cols, rows, merges, extra, fitHeight = 0) {
   return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
     + '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><cols>' + cols.map((w, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>').join('') + '</cols><sheetData>' + rows + '</sheetData>'
     + (merges.length ? '<mergeCells count="' + merges.length + '">' + merges.map(r => '<mergeCell ref="' + r + '"/>').join('') + '</mergeCells>' : '')
-    + '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="portrait" fitToHeight="0"/>' + (extra || '') + '</worksheet>';
+    + '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="' + fitHeight + '"/>' + (extra || '') + '</worksheet>';
 }
 const cellX = (ref, v, st, isNum) => v == null || v === '' ? '<c r="' + ref + '" s="' + (st || 0) + '"/>'
   : isNum ? '<c r="' + ref + '" s="' + (st || 0) + '"><v>' + v + '</v></c>' : '<c r="' + ref + '" s="' + (st || 0) + '" t="inlineStr"><is><t xml:space="preserve">' + xe(v) + '</t></is></c>';
@@ -338,35 +369,46 @@ function protocolXlsx(m, g, rods) {
   const reams = String(g.reams || '').split(/[,;\s]+/).map(num).filter(v => v != null), pull = num(g.dskv) || 700, R = g.reamer || 'Кодиак';
   const works = ['Пройдена пилотная скважина                                        ∅' + (g.pilot || 90) + ' мм']
     .concat(reams.map(v => 'Расширение скважины расширителем «' + R + '»         ∅' + v + ' мм'), ['Протяжка трубы с расширителем «' + R + '»                 ∅' + pull + ' мм']).map((t, i) => (i + 1) + '. ' + t);
-  let r = 1, out = '';
-  const line = (t, st, ht) => { out += rowX(r, [cellX('A' + r, t, st || 0)], ht); r++; };
-  line('Протокол бурения ', 1);
-  line(' ' + (g.city || 'г. Москва') + '                                                                                                        ' + (g.protDate || ''));
-  r++;
-  const rObj = r; line('Объект: ' + (g.object || ''), 2, 32);
-  line('Заказчик:  ' + (g.customer || ''));
-  line('Выполненные работы:');
-  works.forEach(t => line(t));
-  line('Тип локационной системы: ' + (g.locator || ''));
-  line('Тип зонда:   ' + (g.sonde || ''));
-  line('Начало работ: ' + (g.dStart || ''));
-  line('Окончание работ: ' + (g.dEnd || ''));
-  r++;
-  const h = ['№ шт.', 'Уклон в   %', 'Глубина в   см', '№  шт.', 'Уклон в %', 'Глубина в см ', '№ ', 'Уклон в  %', 'Глубина в  см'];
-  out += rowX(r, h.map((t, i) => cellX(String.fromCharCode(65 + i) + r, t, 3)), 32); r++;
-  const by = new Map(rods.map(x => [x.k, x]));
-  for (let i = 1; i <= 24; i++) {
-    const c = [];
-    [i, i + 24, i + 48].forEach((k, j) => { const L = String.fromCharCode(65 + j * 3), x = by.get(k);
-      c.push(cellX(L + r, k, 3, true), cellX(String.fromCharCode(66 + j * 3) + r, x ? x.slope : '', 4), x ? cellX(String.fromCharCode(67 + j * 3) + r, x.depth, 3, true) : cellX(String.fromCharCode(67 + j * 3) + r, '', 3)); });
-    out += rowX(r, c); r++;
+  const perPage = 72, pages = Math.max(1, Math.ceil(rods.length / perPage)), sheets = [];
+  const headers = Array(3).fill(['№ шт.', 'Уклон, %', 'Глубина, см']).flat();
+  for (let page = 0; page < pages; page++) {
+    const start = page * perPage, rows = rods.slice(start, start + perPage);
+    let r = 1, out = '';
+    const merges = [];
+    const line = (text, style = 0, ht = 16) => {
+      merges.push('A' + r + ':I' + r);
+      out += rowX(r, [cellX('A' + r, text, style)], ht); r++;
+    };
+    line('Протокол бурения' + (pages > 1 ? '    Лист ' + (page + 1) + ' из ' + pages : ''), 1, 20);
+    line((g.city || '') + '     ' + (g.protDate || ''));
+    line('Объект: ' + (g.object || ''), 2, 32);
+    line('Заказчик: ' + (g.customer || ''), 2, 28);
+    if (m.templatePending) line('Параметры шаблона ГНБ не подтверждены.', 1, 20);
+    line('Выполненные работы:');
+    works.forEach(t => line(t.replace(/ {2,}/g, ' '), 2, 28));
+    line('Тип локационной системы: ' + (g.locator || ''));
+    line('Тип зонда: ' + (g.sonde || ''));
+    line('Начало работ: ' + (g.dStart || ''));
+    line('Окончание работ: ' + (g.dEnd || ''));
+    line('Уклоны и глубины рассчитаны по продольному профилю.', 2, 24);
+    if (m.groundNotes.length) line('Источники отметок земли см. на профиле. ' +
+      (m.pts.some(p => p.gmark === '*') ? 'Есть расчётные отметки.' : ''), 2, 28);
+    out += rowX(r, headers.map((t, i) => cellX(String.fromCharCode(65 + i) + r, t, 3)), 32); r++;
+    for (let i = 0; i < 24; i++) {
+      const c = [];
+      for (let j = 0; j < 3; j++) {
+        const x = rows[i + j * 24], col = 65 + j * 3;
+        c.push(cellX(String.fromCharCode(col) + r, x && x.k, 3, true),
+          cellX(String.fromCharCode(col + 1) + r, x && x.slope, 4),
+          cellX(String.fromCharCode(col + 2) + r, x && x.depth, 3, true));
+      }
+      out += rowX(r, c); r++;
+    }
+    line('Длина 1 буровой штанги — ' + String(num(g.rod) || 3.05).replace('.', ',') + ' м.', 2, 24);
+    line((g.chiefPost || '') + '    ' + (g.org || '') + '___________________' + (g.chief || ''), 2, 28);
+    sheets.push(['Лист ' + (page + 1), sheetXml([8, 10, 11, 8, 10, 11, 8, 10, 11], out, merges, '', 1)]);
   }
-  r++;
-  line('                                          Длина 1 буровой штанги — ' + String(num(g.rod) || 3.05).replace('.', ',') + ' метра.');
-  r++;
-  line(' ' + (g.chiefPost === 'Гл.инженер' || !g.chiefPost ? 'Гл. инженер' : g.chiefPost) + '    ' + (g.org || '') + '___________________' + (g.chief || '').replace(/\.$/, ''));
-  if (rods.length > 72) out += '';
-  return book([['Sheet1', sheetXml([8.78, 8.78, 8.78, 7.66, 8.78, 8.78, 7.78, 8.78, 8.89, 8.22], out, ['A1:I1', 'A' + rObj + ':I' + rObj])]], styles);
+  return book(sheets, styles);
 }
 
 Object.assign(I, { GNB_DEFAULT, gnbChains, buildGnb, drillRods, drawGnb, catalogGnbXlsx, protocolXlsx, parseCover, parseCross, parseCables, gnbPipeMark: pipeMark });

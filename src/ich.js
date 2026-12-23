@@ -13,7 +13,7 @@ const L = { route: 'ТК_пркл', cas: 'НС_Футляры', txt: 'Текст
 
 // округление «5 вверх», как в ведомостях
 const rnd = (v, n) => { const k = Math.pow(10, n === undefined ? 2 : n); return Math.sign(v || 0) * Math.floor(Math.abs(v) * k + 0.5 + 1e-7) / k; };
-const fnum = (v, n) => rnd(v, n === undefined ? 2 : n).toFixed(n === undefined ? 2 : n).replace('.', ',');
+const fnum = (v, n) => v == null ? '—' : rnd(v, n === undefined ? 2 : n).toFixed(n === undefined ? 2 : n).replace('.', ',');
 const sgn = v => (v >= 0 ? '+' : '−') + Math.abs(rnd(v)).toFixed(2).replace('.', ',');
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -33,6 +33,11 @@ function decode(bytes, isDXF) {
   if (isDXF) s = s.replace(/\\U\+([0-9A-Fa-f]{4})/g, (m, h) => String.fromCharCode(parseInt(h, 16)));
   return s;
 }
+// Для плана НО нужны только координаты. Отсутствие H не должно выпрямлять повороты.
+function surveyNumber(v) {
+  const s = String(v == null ? '' : v).trim().replace(',', '.');
+  return s && Number.isFinite(Number(s)) ? Number(s) : null;
+}
 function readDXF(text) {
   const ln = text.split(/\r?\n/), T = [];
   for (let i = 0; i + 1 < ln.length; i += 2) T.push([parseInt(ln[i], 10), ln[i + 1]]);
@@ -41,8 +46,8 @@ function readDXF(text) {
   const pts = []; let cur = null, ent = null;
   const flush = () => {
     if (!ent) return;
-    if (ent.type === 'INSERT') { cur = { blk: ent.g[2], x: +ent.g[10], y: +ent.g[20], att: {} }; if (cur.blk === '_block2') pts.push(cur); else cur = null; }
-    else if (ent.type === 'ATTRIB' && cur) { const v = ent.g[1] == null ? '' : ent.g[1]; cur.att[ent.g[2]] = v; if (!cur.first) cur.first = { tag: ent.g[2], v }; }
+    if (ent.type === 'INSERT') { cur = { blk: ent.g[2], x: surveyNumber(ent.g[10]), y: surveyNumber(ent.g[20]), att: {} }; if (String(cur.blk).trim().toLowerCase() === '_block2') pts.push(cur); else cur = null; }
+    else if (ent.type === 'ATTRIB' && cur) { const v = ent.g[1] == null ? '' : ent.g[1], tag = String(ent.g[2]).trim().toUpperCase(); cur.att[tag] = v; if (!cur.first) cur.first = { tag, v }; }
     else if (ent.type === 'SEQEND') cur = null;
   };
   for (let i = a + 2; i < T.length; i++) {
@@ -52,7 +57,7 @@ function readDXF(text) {
   }
   // номер — атрибут «№»; если имя тега испорчено перекодировкой, берём первый атрибут блока
   const numOf = p => p.att['№'] != null ? p.att['№'] : (p.first && !/^(H|TXT|HV|HI)$/.test(p.first.tag) ? p.first.v : '');
-  return pts.map(p => ({ num: String(numOf(p) || '').trim(), txt: String(p.att.TXT || '').trim(), H: num(p.att.H), x: p.x, y: p.y })).filter(p => p.H != null);
+  return pts.map(p => ({ num: String(numOf(p) || '').trim(), txt: String(p.att.TXT || '').trim(), H: surveyNumber(p.att.H), x: p.x, y: p.y }));
 }
 function readARE(text) {   // .are / .pco: 5 — номер, 4 — код, 37 — X (север), 38 — Y (восток), 39 — H
   const pts = []; let cur = null;
@@ -61,24 +66,30 @@ function readARE(text) {   // .are / .pco: 5 — номер, 4 — код, 37 �
     const k = l.slice(0, i).trim(), v = l.slice(i + 1).trim();
     if (k === '5') { cur = { num: v, txt: '', H: null, x: null, y: null }; pts.push(cur); }
     else if (cur && k === '4') cur.txt = v;
-    else if (cur && k === '37') cur.y = num(v);
-    else if (cur && k === '38') cur.x = num(v);
-    else if (cur && k === '39') cur.H = num(v);
+    else if (cur && k === '37') cur.y = surveyNumber(v);
+    else if (cur && k === '38') cur.x = surveyNumber(v);
+    else if (cur && k === '39') cur.H = surveyNumber(v);
   });
-  return pts.filter(p => p.x != null && p.y != null && p.H != null);
+  return pts;
 }
 const CODE_RE = /^(\d+)(\.\.[\d,]*)?(?:_(.*))?$/;
 function parsePoints(raw) {
-  const out = [], skipped = [], same = new Set(); let dups = 0;
+  const out = [], skipped = [], same = new Set(); let dups = 0, prevKey, gap = false;
+  const isLine = raw.some(p => /^491(?:[._]|$)/.test(String(p.txt).trim()));
   raw.forEach(p => {
-    const t = p.txt.replace(/[хХ]/g, 'x').replace(/\s+/g, ''), m = CODE_RE.exec(t);
+    const t = String(p.txt || '').replace(/[хХ]/g, 'x').replace(/\s+/g, ''), m = CODE_RE.exec(t);
     // ГНБ: номер точки локатора с глубиной до оси — «2-1.36», «102-2,49» (бывает с пробелом: «9-2 .19»)
     const nd = /^(\d+)-(\d+[.,]\d+)$/.exec(String(p.num).replace(/\s+/g, ''));
-    if (!m || !(/^\d+$/.test(p.num) || nd)) { skipped.push(p.num + ' ' + p.txt); return; }
-    // одна и та же точка, вставленная дважды (тот же номер, код, место и отметка), берётся один раз
-    const key = [p.s || 0, p.num, t, p.x, p.y, p.H].join('|'); if (same.has(key)) { dups++; return; } same.add(key);
+    const validXY = Number.isFinite(p.x) && Number.isFinite(p.y);
+    if (!validXY || !m || !(/^\d+$/.test(p.num) || nd)) { skipped.push(p.num + ' ' + p.txt + (validXY ? '' : ' (нет X/Y)')); gap = true; return; }
+    // У повторной съёмки НО первая точка может полностью совпадать с ранее снятой.
+    // Оставляем её началом выезда, иначе потеряется первое ребро. Дубли рёбер удаляются после стыковки.
+    const key = [p.s || 0, p.num, t, p.x, p.y, p.H].join('|');
+    if (same.has(key) && (!isLine || prevKey === key || !['491', '65', '4028'].includes(m[1]))) { dups++; return; }
+    same.add(key); prevKey = key;
     const n0 = nd ? +nd[1] : +p.num;
-    out.push(Object.assign({}, p, { n: n0, n0, dep: nd ? num(nd[2]) : null, code: m[1], link: m[2] || null, suf: (m[3] || '').toLowerCase() }));
+    out.push(Object.assign({}, p, { n: n0, n0, H: surveyNumber(p.H), gap, dep: nd ? num(nd[2]) : null, code: m[1], link: m[2] || null, suf: (m[3] || '').toLowerCase() }));
+    gap = false;
   });
   // Выезды. Съёмок в проекте может быть несколько, и в одном файле бывает несколько выездов с одними и теми же номерами.
   // Новый выезд начинается с новой съёмки или когда номер точки уже встречался. Связи «..» и «..N» живут внутри выезда,
@@ -86,7 +97,7 @@ function parsePoints(raw) {
   let ses = -1, lastS = null, max = 0; const sessions = [];
   out.forEach(q => {
     const sv = q.s || 0;
-    if (ses < 0 || sv !== lastS || sessions[ses].nums.has(q.n0)) { ses++; lastS = sv; sessions.push({ s: sv, name: q.sname || '', off: max ? Math.ceil((max + 1) / 1000) * 1000 : 0, count: 0, nums: new Set() }); }
+    if (ses < 0 || sv !== lastS || sessions[ses].nums.has(q.n0)) { ses++; lastS = sv; sessions.push({ s: sv, name: q.sname || '', off: ses ? Math.ceil((max + 1) / 1000) * 1000 : 0, count: 0, nums: new Set() }); }
     const S1 = sessions[ses]; S1.nums.add(q.n0); S1.count++; q.ses = ses; q.n = q.n0 + S1.off; if (q.n > max) max = q.n;
   });
   // связь «..N»: точка N — из своего выезда; если там такой нет — из ближайшего выезда той же съёмки
@@ -104,7 +115,7 @@ function parsePoints(raw) {
 
 // ---------------- модель трассы ----------------
 function build(P0, startN, names, net) {
-  const N = net || NETS[0];
+  const N = net || NETS.find(n => n.id === 'tk');
   const P = P0.map(p => Object.assign({}, p)), by = {}; P.forEach(p => by[p.n] = p);
   const warn = [];
   const wells = P.filter(p => p.code === N.well).map(p => {
@@ -120,17 +131,36 @@ function build(P0, startN, names, net) {
   const pipe = P.filter(p => p.code === N.pipe || p.code === N.cas), adj = new Map(pipe.map(p => [p.n, new Set()]));
   pipe.forEach((p, i) => {
     if (!p.link) return;
-    let refs = p.link.slice(2).split(',').filter(Boolean).map(Number);
-    if (!refs.length && i) refs = [pipe[i - 1].n];
-    refs.forEach(r => { if (adj.has(r)) { adj.get(p.n).add(r); adj.get(r).add(p.n); } });
+    p.link.slice(2).split(',').forEach((ref, k) => {
+      if (!ref && k) return;
+      const q = ref ? by[+ref] : pipe[i - 1];
+      if (!q || !adj.has(q.n) || q.ses !== p.ses || (!ref && p.gap)) {
+        warn.push('т.' + p.n + ': связь «..' + ref + '» в пределах выезда не найдена.');
+        return;
+      }
+      if (q.n === p.n) throw new Error('Замкнутая связь трубы с собой в т.' + p.n + '. Проверьте код.');
+      adj.get(p.n).add(q.n); adj.get(q.n).add(p.n);
+    });
   });
   const seen = new Set(), chains = [];
   adj.forEach((nb, n) => {
+    if (nb.size > 2) throw new Error('Труба ветвится в т.' + n + '. Проверьте связи. Ответвления ТК пока не поддерживаются.');
+  });
+  adj.forEach((nb, n) => {
     if (seen.has(n) || nb.size > 1) return;
     const ch = [n]; let prev = null, cur = n; seen.add(n);
-    for (;;) { const nx = [...adj.get(cur)].filter(v => v !== prev); if (!nx.length) break; prev = cur; cur = nx[0]; ch.push(cur); seen.add(cur); }
+    for (;;) {
+      const next = [...adj.get(cur)].find(v => v !== prev);
+      if (next === undefined) break;
+      if (seen.has(next)) throw new Error('Замкнутый участок ТК в т.' + next + '. Проверьте связи труб.');
+      prev = cur; cur = next; ch.push(cur); seen.add(cur);
+    }
     chains.push(ch.map(v => by[v]));
   });
+  if (seen.size !== adj.size) {
+    const cycle = pipe.find(p => !seen.has(p.n));
+    throw new Error('Замкнутый участок ТК в т.' + cycle.n + '. Укажите начало и конец пролёта в кодах труб.');
+  }
   const spans = [];
   chains.forEach(ch => {
     const ends = [ch[0], ch[ch.length - 1]].map(e => { const w = wells.slice().sort((a, b) => dist(a.c, e) - dist(b.c, e))[0]; return dist(w.c, e) < R_WELL ? w : null; });
@@ -153,7 +183,9 @@ function build(P0, startN, names, net) {
   }
   if (route.length < spans.length) warn.push('Трасса разорвана: в ИЧ вошли только ' + route.length + ' из ' + spans.length + ' пролётов. Постройте части отдельно.');
   const order = [route[0].a].concat(route.map(s => s.b));
-  order.forEach((w, i) => { w.name = names && names[i] ? names[i] : 'К-' + (i + 1); });
+  const fitBlocked = !!names && names.length !== order.length;
+  if (fitBlocked) warn.push('В проекте колодцев: ' + names.length + ', на трассе: ' + order.length + '. Подстановка имён и значений из проекта отключена. Проверьте соответствие колодцев.');
+  order.forEach((w, i) => { w.name = !fitBlocked && names && names[i] ? names[i] : 'К-' + (i + 1); });
   let st = 0;
   route.forEach(s => {
     s.a.st = st;
@@ -164,17 +196,32 @@ function build(P0, startN, names, net) {
     const m = s.pts.filter(p => p.code === N.pipe && p.suf).map(p => /(\d+)[dx](\d+)/.exec(p.suf)).find(Boolean);
     s.n = m ? +m[1] : 1; s.d = m ? +m[2] : 110;
     if (!m) warn.push('Пролёт ' + s.a.name + ' – ' + s.b.name + ': в кодах труб нет состава (_1d110) — принято 1×d110.');
-    const cas = s.pts.filter(p => p.code === N.cas);
-    s.cas = null; s.drop = 0;
-    if (cas.length >= 2) {
-      const mc = /(\d+)[dx](\d+)/.exec(cas[0].suf), D = mc ? +mc[2] : 0;
-      s.cas = { pts: cas, D, L: cas[cas.length - 1].st - cas[0].st };
-      s.drop = s.n === 1 ? D / 1000 - (CASING_WALL[D] || 0.007) - s.d / 1000 : 0;
+    // У футляра оба конца имеют код 4028. Каждая непрерывная группа
+    // рассчитывается отдельно, в том числе поправка за диаметр.
+    s.casings = [];
+    s.pts.forEach(p => { p.top = p.H; p.wall = false; });
+    for (let i = 0; i < s.pts.length;) {
+      if (s.pts[i].code !== N.cas) { i++; continue; }
+      const start = i;
+      while (i < s.pts.length && s.pts[i].code === N.cas) i++;
+      const pts = s.pts.slice(start, i);
+      if (pts.length < 2) { warn.push('т.' + pts[0].n + ': одиночный код 4028. Уточните границы футляра.'); continue; }
+      const ds = new Set(pts.map(p => compOf(p.suf)).filter(Boolean).map(c => c.d));
+      const D = ds.size === 1 ? [...ds][0] : null;
+      const clearance = D ? (D - s.d) / 1000 - (CASING_WALL[D] || 0.007) : 0;
+      if (!D || clearance < 0) warn.push('т.' + pts[0].n + ': проверьте диаметр футляра. Поправка за диаметр не применена.');
+      const drop = s.n === 1 ? Math.max(0, clearance) : 0;
+      pts.forEach(p => { p.top = p.H - drop; });
+      s.casings.push({ pts, D, drop, L: pts[pts.length - 1].st - pts[0].st });
     }
-    s.pts.forEach(p => { p.top = p.H - (s.cas && p.code === N.cas ? s.drop : 0); p.wall = false; });
+    // Старая форма проекта содержит одну пару D/L. Не подставляем её
+    // произвольно в первый из нескольких футляров.
+    s.cas = s.casings.length === 1 ? s.casings[0] : null;
+    s.drop = s.cas ? s.cas.drop : 0;
+    if (s.casings.length > 1) warn.push('Пролёт ' + s.a.name + ' – ' + s.b.name + ': отдельных футляров ' + s.casings.length + '. Проверьте их по проекту по отдельности.');
     s.pts[0].wall = s.pts[s.pts.length - 1].wall = true;
   });
-  return { order, route, warn, ends: endw.map(w => w.c.n) };
+  return { order, route, warn, fitBlocked, ends: endw.map(w => w.c.n) };
 }
 
 
@@ -215,44 +262,243 @@ function detectNets(P) {
 const compOf = suf => {   // _2x63, _2d63 — две трубы Ø63; _d63 или _63 — одна труба Ø63
   const m = /(\d+)[dx](\d+)/.exec(suf || ''); if (m) return { n: +m[1], d: +m[2], t: m[1] + 'd' + m[2] };
   const o = /^(?:d|lot)?(\d{2,4})(?:_|$)/.exec(suf || ''); return o ? { n: 1, d: +o[1], t: '1d' + o[1] } : null; };
-function buildLine(P0, net, names, opt) {
-  const N = net, codes = [N.pipe, N.cas, N.pole], warn = [];
-  const all = P0.slice().sort((a, b) => a.n - b.n); let P = all.filter(p => codes.includes(p.code)).map(p => Object.assign({}, p)); const by = new Map(P.map(p => [p.n, p]));
-  if (!P.length) throw new Error('В съёмке нет точек сети ' + N.name + '.');
-  // стыковка съёмок: точки разных выездов ближе допуска — одна точка (трасса продолжается, пикет не двоится); опора главнее точки трубы
-  const tol = opt && opt.join != null ? +opt.join : 0.1, gone = new Map(), root = p => { while (gone.has(p)) p = gone.get(p); return p; };
-  if (tol > 0 && P.some(p => p.ses !== P[0].ses)) for (let i = 0; i < P.length; i++) {
-    const a = P[i]; if (gone.has(a)) continue;
-    for (let j = i + 1; j < P.length; j++) { const b = P[j]; if (b.ses === a.ses || gone.has(b) || dist(a, b) > tol) continue;
-      if (b.code === N.pole && a.code !== N.pole) { gone.set(a, b); break; } gone.set(b, a); }
-  }
-  const Pall = P; if (gone.size) { P.forEach(p => { if (gone.has(p)) by.set(p.n, root(p)); }); P = P.filter(p => !gone.has(p)); }
-  const idx = new Map(all.map((p, i) => [p.n, i])), edges = [], seen = new Set();
-  Pall.forEach(src => {   // связи берутся у каждой снятой точки, а ложатся на точку после стыковки
-    const p = root(src);
-    if (!src.link) return;
-    let refs = src.link.slice(2).split(',');
-    refs = refs.map((r, i) => r === '' ? (i === 0 ? 'prev' : null) : +r).filter(r => r !== null);
-    if (!refs.length) refs = ['prev'];
-    refs.forEach(r => {
-      let q;
-      if (r === 'prev') { const i = idx.get(src.n); if (i > 0 && (all[i - 1].s || 0) !== (src.s || 0)) { warn.push('т.' + src.n + ': первая точка съёмки с «..» — связь с прошлой съёмкой не ставится.'); return; } q = i > 0 ? by.get(all[i - 1].n) : null; if (!q && i > 0) warn.push('т.' + p.n + ': «..» ведёт к т.' + all[i - 1].n + ', а это не точка сети — связь пропущена.'); }
-      else { q = by.get(r); if (!q) warn.push('т.' + src.n + ': связь с т.' + r + ' — такой точки сети нет.'); }
-      if (!q || q === p) return;
-      const key = Math.min(p.n, q.n) + '-' + Math.max(p.n, q.n); if (seen.has(key)) return; seen.add(key);
-      const cas = p.code === N.cas && q.code === N.cas;
-      // состав участка — из точки трубы со связью, иначе из второго конца
-      const comp = cas ? (compOf(p.suf) || compOf(q.suf)) : [p, q].filter(z => z.code === N.pipe).map(z => compOf(z.suf)).find(Boolean) || null;
-      edges.push({ a: q, b: p, cas, comp, len: dist(p, q) });
+// Разбираем ссылки до фильтрации сети и объединения точек. Иначе «..» может
+// перепрыгнуть за границу выезда или через точку другой коммуникации.
+function lineSources(all, N, warn) {
+  const by = new Map(all.map(p => [p.n, p])), refs = new Map();
+  const candidates = all.filter(p => [N.pipe, N.cas, N.pole].includes(p.code));
+  const links = new Map(candidates.map(p => [p, []]));
+  all.forEach((p, i) => {
+    if (!p.link) return;
+    const dest = [];
+    refs.set(p, dest);
+    p.link.slice(2).split(',').forEach((r, k) => {
+      if (!r && k) return;
+      const q = r ? by.get(+r) : all[i - 1];
+      if (!q || q.ses !== p.ses || (q.s || 0) !== (p.s || 0) || (!r && p.gap)) {
+        if (links.has(p)) warn.push('т.' + p.n + ': связь «..' + r + '» пропущена. Нет однозначной точки в этом выезде. Проверьте «Связи».');
+        return;
+      }
+      if (q === p) { if (links.has(p)) warn.push('т.' + p.n + ' ссылается на себя.'); return; }
+      dest.push(q);
+      if (links.has(p)) links.get(p).push(q);
+      if (links.has(q)) links.get(q).push(p);
     });
   });
-  // ручная правка связей: убранные и добавленные отрезки; точки узнаются по координатам, поэтому правка переживает догрузку съёмок
-  const PK = p => p.x.toFixed(3) + ',' + p.y.toFixed(3), pairK = (x, y) => x < y ? x + '|' + y : y + '|' + x; let manAdd = 0, manCut = 0;
-  if (opt && opt.cut && opt.cut.length) { const cs = new Set(opt.cut.map(c => pairK(c[0], c[1]))); for (let i = edges.length - 1; i >= 0; i--) if (cs.has(pairK(PK(edges[i].a), PK(edges[i].b)))) { edges.splice(i, 1); manCut++; } }
-  if (opt && opt.add && opt.add.length) { const km = new Map(); Pall.forEach(p => km.set(PK(p), root(p)));
-    opt.add.forEach(c => { const a = km.get(c[0]), b = km.get(c[1]); if (!a || !b || a === b || edges.some(e => (e.a === a && e.b === b) || (e.a === b && e.b === a))) return;
-      edges.push({ a, b, cas: a.code === N.cas && b.code === N.cas, comp: null, len: dist(a, b), manual: true }); manAdd++; }); }
-  if (!edges.length) throw new Error('Точки сети не соединены: в кодах нет связей «..».');
+  // Код 4028 общий. Анализируем каждую цепочку 4028 отдельно, включая оба
+  // приямка без глубины. Футляры с явной привязкой к НО остаются на плане.
+  const visited = new Set(), excluded = new Set();
+  let excludedGnb = 0;
+  candidates.forEach(p => {
+    if (p.code !== N.cas || visited.has(p)) return;
+    const group = [p]; visited.add(p);
+    let attached = false, foreign = false;
+    for (const v of group) for (const q of links.get(v)) {
+      if (q.code === N.cas) {
+        if (!visited.has(q)) { visited.add(q); group.push(q); }
+      } else if (q.code === N.pipe || q.code === N.pole) attached = true;
+      else if (q.code === '478' || q.code === '476') foreign = true;
+    }
+    const gnb = group.some(q => q.dep != null);
+    if (!attached && (gnb || foreign)) {
+      group.forEach(q => excluded.add(q));
+      if (gnb) excludedGnb += group.length;
+    } else if (gnb || foreign) {
+      warn.push('Цепочка 4028 от т.' + p.n + ' связана с НО и имеет признаки другой сети. Проверьте её принадлежность.');
+    } else if (!attached) {
+      warn.push('Футляр от т.' + p.n + ' не связан кодами с НО. Проверьте принадлежность участка.');
+    }
+  });
+  if (excludedGnb) warn.push('Отдельный ГНБ исключён из НО. Точек 4028: ' + excludedGnb + '.');
+  if (excluded.size > excludedGnb) warn.push('Исключены точки футляров ТК: ' + (excluded.size - excludedGnb) + '.');
+  return { sources: candidates.filter(p => !excluded.has(p)), refs, excludedGnb };
+}
+
+// Один узел может иметь только одно измерение из каждого выезда. Не объединяем
+// неоднозначные группы и цепочки A–B–C, в которых A и C дальше допуска.
+function lineJoints(points, N, tol, warn, ambiguous) {
+  const gone = new Map();
+  if (!(tol > 0) || !points.some(p => p.ses !== points[0].ses)) return gone;
+  const cells = new Map(), near = new Map(points.map(p => [p, []]));
+  for (const p of points) {
+    const x = Math.floor(p.x / tol), y = Math.floor(p.y / tol);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      const bucket = cells.get((x + dx) + ',' + (y + dy));
+      if (bucket) for (const q of bucket) if (p.ses !== q.ses && dist(p, q) <= tol + 1e-9) {
+        near.get(p).push(q); near.get(q).push(p);
+      }
+    }
+    const key = x + ',' + y;
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(p);
+  }
+  const seen = new Set();
+  for (const p of points) {
+    if (seen.has(p) || !near.get(p).length) continue;
+    const group = [p]; seen.add(p);
+    for (const a of group) for (const b of near.get(a)) if (!seen.has(b)) { seen.add(b); group.push(b); }
+    if (group.some(a => near.get(a).length !== group.length - 1)) {
+      group.forEach(a => ambiguous.add(a));
+      warn.push('Неоднозначная стыковка т. ' + group.map(a => a.n).join(', ') + '. Точки оставлены раздельно. Проверьте допуск и «Связи».');
+      continue;
+    }
+    const main = group.find(a => a.code === N.pole) || p;
+    for (const a of group) if (a !== main) {
+      if (main.H == null && a.H != null && a.code === main.code && dist(a, main) < 1e-6) main.H = a.H;
+      gone.set(a, main);
+    }
+  }
+  return gone;
+}
+
+// Разбиваем наложенные участки разных выездов по фактически снятым вершинам.
+// Допуск стыковки пикетов здесь не является шириной коридора: две параллельные
+// траншеи нельзя считать одной. EPS компенсирует только погрешность вычислений.
+function splitRepeatedSpans(edges, raw, keyOf, warn, ambiguous) {
+  const EPS = 1e-7, adj = new Map(), uncertain = new Set();
+  const segments = [...edges.values()].filter(e => !e.manual);
+  if (!segments.some(e => e.ses !== segments[0].ses)) return 0;
+  // Положительное пересечение строго коллинеарных отрезков в метрах от a.
+  function overlap(a, b, c, d) {
+    const L = dist(a, b);
+    if (L < EPS) return null;
+    const dx = (b.x - a.x) / L, dy = (b.y - a.y) / L;
+    const x = p => (p.x - a.x) * dx + (p.y - a.y) * dy;
+    const y = p => (p.x - a.x) * dy - (p.y - a.y) * dx;
+    if (Math.abs(y(c)) > EPS || Math.abs(y(d)) > EPS) return null;
+    const u = x(c), v = x(d), lo = Math.max(0, Math.min(u, v)), hi = Math.min(L, Math.max(u, v));
+    return hi - lo > EPS ? { lo, hi, L, u, v } : null;
+  }
+  function compatible(e, f) {
+    if (e.ses === f.ses || !e.comp || !f.comp || e.comp.t !== f.comp.t || e.cas !== f.cas) return false;
+    const [a, b] = raw.get(e), [c, d] = raw.get(f);
+    if (![a, b, c, d].every(p => p.code === a.code && p.H != null && (!p.suf || compOf(p.suf)?.t === e.comp.t))) return false;
+    // Проверяем исходные координаты, чтобы сближение концов при стыковке не
+    // скрыло смещение параллельных трасс. Высоты сравниваем на обоих краях:
+    // разность линейных интерполяций между ними максимальна на одном из краёв.
+    const interval = overlap(a, b, c, d);
+    if (!interval) return false;
+    const { lo, hi, L, u, v } = interval;
+    return [lo, hi].every(t => {
+      const h1 = a.H + (b.H - a.H) * t / L;
+      const h2 = c.H + (d.H - c.H) * (t - u) / (v - u);
+      return Math.abs(h1 - h2) <= 0.10 + 1e-9;
+    });
+  }
+  // Отсеиваем пары с непересекающимися габаритами ещё до расчёта проекций.
+  const boxes = segments.map(e => ({ e, x0: Math.min(e.a.x,e.b.x), x1: Math.max(e.a.x,e.b.x),
+    y0: Math.min(e.a.y,e.b.y), y1: Math.max(e.a.y,e.b.y) })).sort((a,b) => a.x0 - b.x0);
+  for (let i = 0; i < boxes.length; i++) {
+    const a = boxes[i], e = a.e;
+    for (let j = i + 1; j < boxes.length && boxes[j].x0 <= a.x1 + EPS; j++) {
+      const b = boxes[j], f = b.e;
+      if (b.y0 > a.y1 + EPS || a.y0 > b.y1 + EPS || !overlap(e.a, e.b, f.a, f.b)) continue;
+      if (!adj.has(e)) adj.set(e, []);
+      if (!adj.has(f)) adj.set(f, []);
+      adj.get(e).push(f); adj.get(f).push(e);
+      if (!compatible(e, f)) { uncertain.add(e); uncertain.add(f); }
+    }
+  }
+  // Обрабатываем группу целиком. Если часть наложения спорна, оставляем все её
+  // связи нетронутыми, чтобы не потерять один из вариантов при разбиении.
+  let duplicates = 0;
+  const visited = new Set();
+  for (const e of segments) {
+    if (visited.has(e) || !adj.has(e)) continue;
+    const group = [e]; visited.add(e);
+    for (const v of group) for (const q of adj.get(v)) if (!visited.has(q)) { visited.add(q); group.push(q); }
+    if (group.every(f => f.ses === e.ses)) continue;
+    const axis = p => ((p.x - e.a.x)*(e.b.x - e.a.x) + (p.y - e.a.y)*(e.b.y - e.a.y)) / e.len;
+    const points = [...new Set(group.flatMap(f => [f.a, f.b]))].sort((a,b) => axis(a) - axis(b));
+    const label = 'Наложение съёмок у т.' + e.a.n + '–' + e.b.n + '. ';
+    if (group.some(f => uncertain.has(f)) || points.some((p,i) => ambiguous.has(p) || (i && axis(p) - axis(points[i-1]) <= EPS))) {
+      warn.push(label + 'Участки оставлены раздельно. Проверьте коды, состав, отметки и связи.');
+      continue;
+    }
+    const pos = new Map(points.map((p,i) => [p,i])), pieces = new Map();
+    let repeated = 0;
+    for (const f of group) {
+      const end = pos.get(f.b), step = end > pos.get(f.a) ? 1 : -1;
+      for (let i = pos.get(f.a); i !== end; i += step) {
+        const a = points[i], b = points[i + step], k = keyOf(a,b);
+        if (pieces.has(k)) repeated += dist(a,b);
+        else pieces.set(k, { ...f, a, b, len: dist(a,b) });
+      }
+    }
+    for (const f of group) edges.delete(keyOf(f.a,f.b));
+    for (const [k,piece] of pieces) edges.set(k,piece);
+    duplicates += new Set(group.map(f => f.ses)).size - 1;
+    warn.push(label + 'Повторно снятые отрезки учтены один раз. Исключено из суммы ' + fnum(repeated) + ' м.');
+  }
+  return duplicates;
+}
+
+function buildLine(P0, net, names, opt) {
+  const N = net, warn = [];
+  opt = opt || {};
+  const all = P0.map(p => Object.assign({ ses: p.s || 0 }, p)).sort((a, b) => a.n - b.n);
+  const { sources, refs, excludedGnb } = lineSources(all, N, warn);
+  if (!sources.length) throw new Error('В съёмке нет точек сети ' + N.name + '.');
+  // Храним исходные измерения отдельно от редактируемых точек ИЧ, включая все выезды.
+  const original = sources.map(p => Object.assign({}, p));
+  const join = opt.join == null ? 0.1 : +opt.join;
+  const ambiguous = new Set(), gone = lineJoints(sources, N, join, warn, ambiguous);
+  const root = p => gone.get(p) || p, P = sources.filter(p => !gone.has(p));
+  const sourcePairs = sources.map((p, i) => ({ source: original[i], point: root(p) }));
+  const noHeight = P.filter(p => p.H == null);
+  if (noHeight.length) warn.push('Без отметки H: ' + noHeight.length + ' т. (' + noHeight.slice(0, 15).map(p => p.n).join(', ') + (noHeight.length > 15 ? '…' : '') + '). На плане сохранены X/Y, высоты в каталоге оставлены пустыми.');
+  const sourceSet = new Set(sources), edgeMap = new Map(), rawEdges = new Map();
+  const originalByN = new Map(original.map(p => [p.n, p]));
+  let duplicates = 0, manAdd = 0, manCut = 0;
+  const keyOf = (a, b) => Math.min(a.n, b.n) + '-' + Math.max(a.n, b.n);
+  function putEdge(q, p, manual) {
+    const a = root(q), b = root(p), key = keyOf(a, b), len = dist(a, b);
+    if (a === b || len < 1e-9) { warn.push('Нулевая длина т.' + q.n + '–' + p.n + '. Отрезок пропущен.'); return; }
+    // Признак футляра и состав берём из исходного выезда. На стыке координаты
+    // могут принадлежать опоре или трубе, снятой в другой день.
+    const cas = p.code === N.cas && q.code === N.cas;
+    const comp = cas ? (compOf(p.suf) || compOf(q.suf)) : [p, q].filter(z => z.code === N.pipe).map(z => compOf(z.suf)).find(Boolean) || null;
+    const old = edgeMap.get(key);
+    if (old) {
+      if (manual) return;
+      duplicates++;
+      if (cas !== old.cas || (old.comp && comp && old.comp.t !== comp.t))
+        warn.push('Разный состав повторного отрезка ' + key + '. Сохранён первый вариант. Проверьте съёмки.');
+      else if (!old.comp && comp) old.comp = comp;
+      return;
+    }
+    const edge = { a, b, cas, comp, len, ses: p.ses, manual: !!manual };
+    edgeMap.set(key, edge);
+    if (!manual) rawEdges.set(edge, [originalByN.get(q.n), originalByN.get(p.n)]);
+    if (manual) manAdd++;
+  }
+  for (const p of sources) for (const q of refs.get(p) || []) {
+    if (sourceSet.has(q)) putEdge(q, p, false);
+    else warn.push('т.' + p.n + ': т.' + q.n + ' не относится к НО. Связь пропущена.');
+  }
+  // Для сохранённых правок принимаем координаты любого измерения объединённого
+  // узла. Если разные узлы имеют один ключ, не выбираем произвольно последний.
+  const coord = new Map();
+  for (const p of sources) {
+    const k = p.x.toFixed(3) + ',' + p.y.toFixed(3), v = root(p);
+    coord.set(k, coord.has(k) && coord.get(k) !== v ? null : v);
+  }
+  const cutPieces = new Set(), cutApplied = new Set(), additions = [];
+  for (const action of ['cut', 'add']) for (const c of opt[action] || []) {
+    const a = coord.get(c[0]), b = coord.get(c[1]);
+    if (!a || !b || a === b) { warn.push('Не удалось однозначно восстановить ручную связь ' + c.join(' — ') + '. Проверьте «Связи».'); continue; }
+    if (action === 'add') additions.push([a,b]);
+    else cutPieces.add(keyOf(a,b));
+  }
+  // Сохранённая правка могла относиться к исходному ребру или к его части
+  // после разбиения. Ручные добавления не участвуют в автостыковке.
+  for (const k of cutPieces) if (edgeMap.delete(k)) cutApplied.add(k);
+  if (join > 0) duplicates += splitRepeatedSpans(edgeMap, rawEdges, keyOf, warn, ambiguous);
+  for (const k of cutPieces) if (edgeMap.delete(k)) cutApplied.add(k);
+  manCut = cutApplied.size;
+  for (const [a,b] of additions) putEdge(a, b, true);
+  const edges = Array.from(edgeMap.values());
+  if (!edges.length) warn.push('Точки не соединены. Проверьте коды или задайте отрезки кнопкой «Связи».');
   // труба между концом футляра и опорой: состав берём у соседней трубы (через футляр или с другой стороны)
   for (let pass = 0; pass < 3; pass++) edges.forEach(e => {
     if (e.cas || e.comp) return;
@@ -266,9 +512,19 @@ function buildLine(P0, net, names, opt) {
     }
   });
   const deg = new Map(P.map(p => [p, 0])); edges.forEach(e => { deg.set(e.a, deg.get(e.a) + 1); deg.set(e.b, deg.get(e.b) + 1); });
-  P.filter(p => deg.get(p) === 0 && p.code !== N.pole).forEach(p => warn.push('т.' + p.n + ' (' + p.code + ') ни с чем не соединена.'));
+  P.filter(p => deg.get(p) === 0).forEach(p => warn.push('т.' + p.n + ' (' + p.code + ') ни с чем не соединена.'));
   // участки: цепочки рёбер одного вида и состава через узлы степени 2 (опора — всегда граница)
   const adj = new Map(P.map(p => [p, []])); edges.forEach(e => { adj.get(e.a).push(e); adj.get(e.b).push(e); });
+  const visited = new Set();
+  let parts = 0;
+  for (const p of P) if (!visited.has(p) && deg.get(p)) {
+    const group = [p]; visited.add(p); parts++;
+    for (const q of group) for (const e of adj.get(q)) {
+      const v = e.a === q ? e.b : e.a;
+      if (!visited.has(v)) { visited.add(v); group.push(v); }
+    }
+  }
+  if (parts > 1) warn.push('Несвязанных частей трассы: ' + parts + '. Проверьте стыки в режиме «Связи».');
   const same = (e, f) => e.cas === f.cas && (e.comp && e.comp.t) === (f.comp && f.comp.t);
   const used = new Set(), runs = [];
   edges.forEach(e0 => {
@@ -314,7 +570,7 @@ function buildLine(P0, net, names, opt) {
     const list = Object.keys(bad).slice(0, 6).map(k => k + ' ×' + bad[k]).join(', ');
     warn.push('Состав труб не найден у части участков — они подписаны «состав не указан». ' + (empty ? 'Точек труб и футляров без доп. кода: ' + empty + '. ' : '') + (list ? 'Не распознаны доп. коды: ' + list + '. ' : '') + 'Ожидается вид _1d63, _2x110 или _63.');
   }
-  return { kind: 'line', net: N, points: P, poles, edges, runs, secs, tot, warn, joined: gone.size, relabel, manAdd, manCut };
+  return { kind: 'line', net: N, points: P, poles, edges, runs, secs, tot, warn, sourcePairs, joined: gone.size, duplicates, excludedGnb, missingH: noHeight.length, relabel, manAdd, manCut };
 }
 function drawLine(D, m, opt) {
   // слои и подписи — как в принятых ИЧ МГГТ: номера точек, промеры между точками (1 знак), «2ПНД трубы d110», «оп.N»
@@ -347,7 +603,7 @@ function drawLine(D, m, opt) {
   });
   if (opt.nums) m.points.forEach(p => { D.circle(L2.num, p.x, p.y, 0.15, 7); D.text(L2.num, String(p.n), p.x + 0.3, p.y + 0.35, 0.6, 0, 0, 3); });
   m.poles.forEach(p => { D.circle(L2.pole, p.x, p.y, 0.35, 1); D.line(L2.vyn, p.x, p.y, p.x + 2.2, p.y + 2.2, 2); D.text(L2.vyn, p.name, p.x + 2.4, p.y + 2.4, 1.0, 0, 0, 2); });
-  if (opt.marks) m.points.forEach(p => { if (p.code !== m.net.pole) D.text(L2.otm, fnum(p.H), p.x + 0.3, p.y - 0.45, 0.4, 0, 0, 3); });
+  if (opt.marks) m.points.forEach(p => { if (p.code !== m.net.pole && p.H != null) D.text(L2.otm, fnum(p.H), p.x + 0.3, p.y - 0.45, 0.4, 0, 0, 3); });
 }
 // надписи листа: КС, договор, длины — как на ваших ИЧ
 function drawNotes(D, m, info, x0, y0) {
@@ -380,7 +636,7 @@ function drawLineTable(D, m, x0, y0) {
   Object.keys(m.tot).sort().forEach(k => { D.text(L3, k + ' — ' + fnum(m.tot[k]) + ' м', x1, y - rh / 2, 2.5, 0, 0, 7); y -= rh; });
   D.text(L3, 'Опор: ' + m.poles.length, x1, y - rh / 2, 2.5, 0, 0, 7);
   y -= rh * 2; D.text(L3, 'Опоры', x1, y + 2, 3.0, 0, 0, 7);
-  m.poles.forEach(p => { y -= rh * 0.8; D.text(L3, p.name + ' — т.' + p.n + ', отм. ' + fnum(p.H), x1, y, 2.2, 0, 0, 7); });
+  m.poles.forEach(p => { y -= rh * 0.8; D.text(L3, p.name + ' — т.' + p.n + (p.H == null ? '' : ', отм. ' + fnum(p.H)), x1, y, 2.2, 0, 0, 7); });
   // ширина колонки — по самой длинной строке (≈0,62 высоты на знак)
   const longest = Math.max(16 * 3.0, ...Object.keys(m.tot).map(k => (k.length + 12) * 2.5), ...m.poles.map(p => (p.name.length + 22) * 2.2)) * 0.62;
   return x1 + longest + 15;
@@ -400,7 +656,18 @@ function compare(order, route, proj, tol) {
   };
   const tx = (el, par, pv, fv) => add(el, par, String(pv), String(fv), '', String(fv), String(pv) === String(fv) ? 'совпадает' : 'ОТЛИЧАЕТСЯ, на ИЧ по факту', String(pv) === String(fv) ? 'ok' : 'bad');
   const PW = proj.wells || [], PS = proj.spans || [];
-  if (PW.length !== order.length) add('Трасса', 'Число колодцев', PW.length, order.length, '', order.length, 'ОТЛИЧАЕТСЯ — сверка по порядку, проверьте вручную', 'bad');
+  rows.fitBlocked = PW.length !== order.length;
+  if (rows.fitBlocked) {
+    // При пропущенном колодце соответствие по порядку уже недостоверно.
+    // Не меняем ни отметки, ни длины, ни промежуточный пикетаж.
+    add('Трасса', 'Число колодцев', PW.length, order.length, '', order.length, 'Подстановка отключена. Сопоставьте колодцы вручную.', 'bad');
+    const total = a => a.reduce((t, s) => t + rnd(s.len), 0);
+    if (PS.length && PS.every(s => s.len != null)) {
+      const pv = total(PS), fv = total(route);
+      add('Трасса', 'Общая длина', fnum(pv), fnum(fv), sgn(fv - pv), fnum(fv), 'по факту', 'info');
+    }
+    return rows;
+  }
   order.forEach((w, i) => {
     const pw = PW[i]; if (!pw) return; const el = pw.name || w.name;
     if (pw.type) tx(el, 'Тип колодца', pw.type, w.type);
@@ -418,8 +685,17 @@ function compare(order, route, proj, tol) {
     const el = s.a.name + ' – ' + s.b.name;
     if (ps.n && ps.d) tx(el, 'Трубы', ps.n + '×d' + ps.d, s.n + '×d' + s.d);
     lens.push(nm(el, 'Длина пролёта', ps.len, s.len));
-    const pc = ps.casing && ps.casing.D ? ps.casing : null, fc = s.cas;
-    if (pc || fc) { tx(el, 'Футляр', pc ? 'd' + pc.D : 'нет', fc ? 'd' + fc.D : 'нет'); if (pc && fc) fc.L = nm(el, 'Длина футляра', pc.L, fc.L); }
+    const planned = Array.isArray(ps.casings) ? ps.casings : (ps.casing && ps.casing.D ? [ps.casing] : []);
+    const actual = s.casings || (s.cas ? [s.cas] : []);
+    if (planned.length !== actual.length)
+      add(el, 'Число футляров', planned.length, actual.length, '', actual.length, 'Уточните соответствие. Длины взяты по съёмке.', 'bad');
+    actual.forEach((fc, j) => {
+      const pc = planned.length === actual.length ? planned[j] : null;
+      const suffix = actual.length > 1 ? ' №' + (j + 1) : '';
+      if (pc) tx(el, 'Футляр' + suffix, 'd' + pc.D, 'd' + (fc.D || '?'));
+      else add(el, 'Футляр' + suffix, '—', 'd' + (fc.D || '?'), '', 'd' + (fc.D || '?'), 'без привязки к проекту', 'none');
+      fc.L = nm(el, 'Длина футляра' + suffix, pc ? pc.L : null, fc.L);
+    });
   });
   const ptot = PS.reduce((t, p) => t + (p.len || 0), 0), ftot = route.reduce((t, s) => t + rnd(s.len), 0);
   if (ptot) add('Трасса', 'Общая длина', fnum(ptot), fnum(ftot), sgn(ftot - ptot), fnum(lens.reduce((t, v) => t + v, 0)), 'производная', 'info');
@@ -463,15 +739,15 @@ function drawPlan(D, order, route) {
     D.line(L.txt, mx, my, lx, ly, 7); D.line(L.txt, lx - 2.2, ly, lx + 2.2, ly, 7);
     D.text(L.txt, String(s.n), lx, ly + (up ? 2.3 : -0.8), 1.0, 0, 1, 7);
     D.text(L.txt, fnum(s.len), lx, ly + (up ? 0.8 : -2.3), 1.0, 0, 1, 7);
-    if (s.cas) {
-      const c = s.cas.pts.map(xy), hw = 0.4, left = [], right = [];
+    (s.casings || (s.cas ? [s.cas] : [])).forEach((cas, index) => {
+      const c = cas.pts.map(xy), hw = 0.4, left = [], right = [];
       c.forEach((p, i) => { const q = unit(c[Math.max(i - 1, 0)], c[Math.min(i + 1, c.length - 1)]); left.push([p[0] - q[1] * hw, p[1] + q[0] * hw]); right.push([p[0] + q[1] * hw, p[1] - q[0] * hw]); });
       D.poly(L.cas, left.concat(right.reverse()), 5, true);
       const m = c[Math.floor(c.length / 2)], q = unit(c[0], c[c.length - 1]), n = q[0] > 0 ? [-q[1], q[0]] : [q[1], -q[0]];
-      const fx = m[0] + n[0] * 5, fy = m[1] + n[1] * 5;
+      const offset = index % 2 ? -7 : 5, fx = m[0] + n[0] * offset, fy = m[1] + n[1] * offset;
       D.line(L.txt, m[0], m[1], fx, fy, 5);
-      D.text(L.txt, 'ф-р d=' + s.cas.D + ' мм, L=' + fnum(s.cas.L), fx, fy + 0.9, 1.0, 0, 1, 5);
-    }
+      D.text(L.txt, 'ф-р d=' + (cas.D || '?') + ' мм, L=' + fnum(cas.L), fx, fy + 0.9, 1.0, 0, 1, 5);
+    });
   });
   order.forEach(w => {
     const dd = dirs.get(w) || [[1, 0]]; let ux = 0, uy = 0; dd.forEach(d => { ux += d[0]; uy += d[1]; });
@@ -527,12 +803,12 @@ function drawProfile(D, order, route, X0, YB) {
     const d = s.d / 1000;
     D.poly(L.otm, s.pts.map(p => [X(p.st), Y(p.top)]), 3);
     D.poly(L.otm, s.pts.map(p => [X(p.st), Y(p.top - d)]), 3);
-    if (s.cas) {
-      const c = s.cas, Dm = c.D / 1000, f = c.pts[0], l = c.pts[c.pts.length - 1];
-      D.poly(L.cas, c.pts.map(p => [X(p.st), Y(p.H)]).concat(c.pts.slice().reverse().map(p => [X(p.st), Y(p.H - Dm)])), 5, true);
-      D.text(L.cas, 'Ст. футляр D' + c.D + ', L=' + fnum(c.L) + ' м', (X(f.st) + X(l.st)) / 2, Y(Math.max(...c.pts.map(p => p.H))) + 4, 2.5, 0, 1, 5);
+    (s.casings || (s.cas ? [s.cas] : [])).forEach((c, index) => {
+      const Dm = c.D / 1000, f = c.pts[0], l = c.pts[c.pts.length - 1];
+      if (c.D) D.poly(L.cas, c.pts.map(p => [X(p.st), Y(p.H)]).concat(c.pts.slice().reverse().map(p => [X(p.st), Y(p.H - Dm)])), 5, true);
+      D.text(L.cas, 'Ст. футляр D' + (c.D || '?') + ', L=' + fnum(c.L) + ' м', (X(f.st) + X(l.st)) / 2, Y(Math.max(...c.pts.map(p => p.H))) + 4 + 4 * (index % 2), 2.5, 0, 1, 5);
       D.poly(L.cas, [[X(f.st), mid(7) - 4], [X(l.st), mid(7) - 4], [X(l.st), mid(7) - 2], [X(f.st), mid(7) - 2]], 5, true);
-    }
+    });
     const xa = X(s.a.st), xb = X(s.b.st);
     D.line(L.prof, xa, mid(7) - 3, xb, mid(7) - 3, 7);
     D.text(L.prof, s.n + ' / ' + fnum(s.len), (xa + xb) / 2, mid(7) - 7, 2.0, 0, 1, 7);
@@ -576,8 +852,13 @@ function toDXF(D) {
     else if (e.t === 'C') { head('CIRCLE', e); w(100, 'AcDbCircle'); w(10, n3(e.x)); w(20, n3(e.y)); w(30, '0.0'); w(40, n3(e.r)); ext(e.x, e.y); }
     else if (e.t === 'T') { head('TEXT', e); w(100, 'AcDbText'); w(10, n3(e.x)); w(20, n3(e.y)); w(30, '0.0'); w(40, n3(e.h)); w(1, e.s); if (e.ang) w(50, n3(e.ang)); w(72, e.al); w(11, n3(e.x)); w(21, n3(e.y)); w(31, '0.0'); w(100, 'AcDbText'); w(73, e.v == null ? 2 : e.v); ext(e.x, e.y); }
   });
+  // Отдельные точки контроля сохраняют действительные X/Y/H. Слой не выводится на печать.
+  for (const p of D.auditPoints || []) if (p.H != null) {
+    head('POINT', { l:'ИЧ_Контроль_XYH' }); w(100,'AcDbPoint');
+    w(10,n3(p.x)); w(20,n3(p.y)); w(30,n3(rnd(p.H,2)));
+  }
   const LY = [], lw = (c, v) => LY.push(String(c).padStart(3, ' '), String(v));
-  layers.forEach((col, nm) => { lw(0, 'LAYER'); lw(5, hex()); lw(330, T.layerOwner); lw(100, 'AcDbSymbolTableRecord'); lw(100, 'AcDbLayerTableRecord'); lw(2, nm); lw(70, 0); lw(62, col); lw(6, 'Continuous'); lw(370, -3); lw(390, '13'); });
+  layers.forEach((col, nm) => { lw(0, 'LAYER'); lw(5, hex()); lw(330, T.layerOwner); lw(100, 'AcDbSymbolTableRecord'); lw(100, 'AcDbLayerTableRecord'); lw(2, nm); lw(70, 0); lw(62, col); lw(6, 'Continuous'); if (nm === 'ИЧ_Контроль_XYH') lw(290, 0); lw(370, -3); lw(390, '13'); });
   if (!isFinite(x0)) x0 = y0 = x1 = y1 = 0;
   const sign = '999\nПрограмма «' + APP.name + '» ' + APP.version + '. ' + APP.notice + '\n';   // комментарий DXF: AutoCAD его пропускает
   const out = sign + T.skel.replace('{{ENTITIES}}', E.join('\n') + (E.length ? '\n' : '')).replace('{{LAYERS}}', LY.join('\n') + (LY.length ? '\n' : ''))
@@ -590,11 +871,11 @@ function toDXF(D) {
 // ---------------- Excel (.xlsx) без библиотек: zip без сжатия ----------------
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
-function zip(files) {          // files: [[имя, строка]]
+function zip(files) {          // files: [[имя, строка или Uint8Array]]
   const enc = new TextEncoder(), parts = [], cen = []; let off = 0;
   const u16 = v => [v & 255, (v >>> 8) & 255], u32 = v => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
   files.forEach(([name, text]) => {
-    const nb = enc.encode(name), data = enc.encode(text), c = crc32(data);
+    const nb = enc.encode(name), data = text instanceof Uint8Array ? text : enc.encode(text), c = crc32(data);
     const head = [].concat(u32(0x04034b50), u16(20), u16(0x0800), u16(0), u16(0), u16(0x21), u32(c), u32(data.length), u32(data.length), u16(nb.length), u16(0));
     parts.push(new Uint8Array(head), nb, data);
     cen.push([[].concat(u32(0x02014b50), u16(20), u16(20), u16(0x0800), u16(0), u16(0), u16(0x21), u32(c), u32(data.length), u32(data.length), u16(nb.length), u16(0), u16(0), u16(0), u16(0), u32(0), u32(off)), nb]);
@@ -612,10 +893,11 @@ function catalogXlsx(info, pts, withZ) {
   // стили: 0 обычный; 1 организация Arial 18 жирный по центру; 2 заголовок Times 22 по центру с переносом;
   // 3 КС Calibri 11 жирный; 4 Arial 14; 5 Arial 14 вправо; 6 шапка по центру с рамкой; 7 ячейка с рамкой
   const styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+    + '<numFmts count="1"><numFmt numFmtId="164" formatCode="0.0000"/></numFmts>'
     + '<fonts count="5"><font><sz val="11"/><name val="Calibri"/><family val="2"/><charset val="204"/></font><font><b/><sz val="18"/><name val="Arial"/><family val="2"/><charset val="204"/></font><font><sz val="22"/><name val="Times New Roman"/><family val="1"/><charset val="204"/></font><font><b/><sz val="11"/><name val="Calibri"/><family val="2"/><charset val="204"/></font><font><sz val="14"/><name val="Arial"/><family val="2"/><charset val="204"/></font></fonts>'
     + '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
     + '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/><diagonal/></border></borders>'
-    + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8">'
+    + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="10">'
     + '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
     + '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center"/></xf>'
     + '<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>'
@@ -624,6 +906,8 @@ function catalogXlsx(info, pts, withZ) {
     + '<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="right"/></xf>'
     + '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
     + '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>'
+    + '<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyNumberFormat="1"/>'
+    + '<xf numFmtId="2" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyNumberFormat="1"/>'
     + '</cellXfs><cellStyles count="1"><cellStyle name="Обычный" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
   const cell = (ref, v, st, num) => v == null || v === '' ? (st ? '<c r="' + ref + '" s="' + st + '"/>' : '')
     : num ? '<c r="' + ref + '" s="' + (st || 0) + '"><v>' + v + '</v></c>' : '<c r="' + ref + '" s="' + (st || 0) + '" t="inlineStr"><is><t xml:space="preserve">' + xe(v) + '</t></is></c>';
@@ -632,13 +916,13 @@ function catalogXlsx(info, pts, withZ) {
   const title = '\nКаталог координат точек ' + (info.kind || 'кабеля наружного освещения') + ' на объекте:' + (info.object || '') + '\n';
   const s1 = head + '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><cols><col min="1" max="1" width="36.29" customWidth="1"/><col min="2" max="2" width="76.86" customWidth="1"/></cols><sheetData>'
     + row(3, [cell('A3', info.org || '', 1)], 15) + row(11, [cell('A11', title, 2)], 175.5) + row(32, [cell('A32', 'КС №' + (info.ks || ''), 3)])
-    + row(38, [cell('A38', 'Составитель ' + (info.author || ''), 4), cell('B38', 'Измерения выполнены тахеометром', 5)])
+    + row(38, [cell('A38', 'Составитель ' + (info.author || ''), 4), cell('B38', info.device ? 'Прибор' : '', 5)])
     + row(39, [cell('A39', 'Геодезист  __________.', 4), cell('B39', info.device || '', 5)])
     + '</sheetData><mergeCells count="2"><mergeCell ref="A3:B3"/><mergeCell ref="A11:B11"/></mergeCells><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="portrait" fitToHeight="1"/></worksheet>';
   const nc = withZ ? 4 : 3;
   let rows = row(1, [cell('A1', 'Номер п/п', 6), cell('B1', 'Координаты', 6), cell('C1', '', 6)].concat(withZ ? [cell('D1', '', 6)] : []))
     + row(2, [cell('A2', '', 6), cell('B2', 'X, м', 6), cell('C2', 'Y, м', 6)].concat(withZ ? [cell('D2', 'Z, м', 6)] : []));
-  pts.forEach((p, i) => { const r = i + 3; rows += row(r, [cell('A' + r, p.n, 7, true), cell('B' + r, p.y.toFixed(4), 7), cell('C' + r, p.x.toFixed(4), 7)].concat(withZ ? [cell('D' + r, p.H.toFixed(2), 7)] : [])); });
+  pts.forEach((p, i) => { const r = i + 3; rows += row(r, [cell('A' + r, p.n, 7, true), cell('B' + r, p.y.toFixed(4), 8, true), cell('C' + r, p.x.toFixed(4), 8, true)].concat(withZ ? [cell('D' + r, p.H == null ? null : rnd(p.H).toFixed(2), 9, true)] : [])); });
   const s2 = head + '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0"><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
     + '<cols><col min="1" max="1" width="10.57" customWidth="1"/><col min="2" max="3" width="30.71" customWidth="1"/>' + (withZ ? '<col min="4" max="4" width="15.57" customWidth="1"/>' : '') + '</cols><sheetData>' + rows
     + '</sheetData><mergeCells count="2"><mergeCell ref="A1:A2"/><mergeCell ref="B1:' + colL(nc - 1) + '1"/></mergeCells><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="portrait" fitToHeight="0"/></worksheet>';
@@ -686,6 +970,6 @@ const DEMO_PROJECT = { object: 'Пример (условные данные)', w
   spans: [{ n: 1, d: 110, len: 39.50 }, { n: 1, d: 110, len: 39.40, casing: { D: 325, L: 23.0 } }, { n: 1, d: 110, len: 37.30 }] };
 
 // сведения об авторе: подпись и отпечаток — как в «Абрисе» и других программах автора; удалять и изменять нельзя
-const APP = { name: 'ИЧ', version: '1.0', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a', notice: '© d1sco, 2026. Все права защищены. Отпечаток автора sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
+const APP = { name: 'ИЧ', version: '1.1', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a', notice: '© d1sco, 2026. Все права защищены. Отпечаток автора sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
 window.ICH = { APP, rnd, zip, xe, unit, cp1251, drawNotes, catalogXlsx, NETS, detectNets, buildLine, drawLine, drawLineTable, decode, readDXF, readARE, parsePoints, build, compare, Dwg, drawPlan, drawProfile, drawWells, toDXF, toSVG, fnum, num, esc, demo, DEMO_PROJECT };
 })();

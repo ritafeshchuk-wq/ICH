@@ -3,14 +3,24 @@
 'use strict';
 const I = window.ICH, $ = s => document.querySelector(s), esc = I.esc, fnum = I.fnum, num = I.num;
 const KEY = 'ich.v1';
-const S = { file: null, raw: null, parsed: null, res: null, err: null, tab: 'plan', view: null,
-  set: { mode: 'fact', tol: 10, profile: true, start: 'auto', marks: false, dims: true, nums: true }, proj: { object: '', wells: [], spans: [] },
-  obj: { org: '', kind: 'кабеля наружного освещения', object: '', ks: '', contract: '', cableL: '', author: 'Шахмиров А.М', device: 'Nikon XF 05', z: false } };
+const newSettings = () => ({ mode:'fact', tol:10, profile:true, start:'auto', marks:false, dims:true, nums:true, join:10 });
+const newObj = () => ({ org:'', kind:'кабеля наружного освещения', object:'', ks:'', contract:'', cableL:'', author:'', device:'', z:true });
+const newTables = () => ({ object:'', wells:[], spans:[] });
+const S = {file:null,raw:null,parsed:null,res:null,err:null,tab:'plan',view:null,set:newSettings(),obj:newObj(),proj:newTables(),page:0,filter:'all'};
 S.gnb = Object.assign({}, I.GNB_DEFAULT);
 S.geo = null; S.pdf = null; S.spec = { text: '', src: '' }; S.pickFor = null;
 S.job = null; S.jobs = []; S.demo = false; S.link = { on: false, a: null };   // проект ИЧ: имя, съёмки, настройки — хранится в браузере (IndexedDB)
 try { const st = JSON.parse(localStorage.getItem(KEY) || 'null'); if (st) { Object.assign(S.set, st.set || {}); if (st.proj) S.proj = st.proj; if (st.obj) Object.assign(S.obj, st.obj); if (st.gnb) Object.assign(S.gnb, st.gnb); if (st.spec) S.spec = st.spec; } } catch (e) { /* хранилище недоступно — работаем без него */ }
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ set: S.set, obj: S.obj, gnb: S.gnb, spec: S.spec, proj: S.demoProj ? { object: '', wells: [], spans: [] } : S.proj })); } catch (e) { /* без сохранения */ } saveJobSoon(); };
+const save = () => {
+  // Данные и геометрия хранятся отдельно для каждого объекта в IndexedDB.
+  if (!S.demo && S.job) saveJobSoon();
+};
+function resetSession() {
+  clearTimeout(deb);
+  S.set=newSettings(); S.proj=newTables(); S.obj=newObj(); S.spec={text:'',src:''};
+  S.gnb={...I.GNB_DEFAULT}; S.page=0; S.filter='all'; S.link={on:false,a:null}; S.pickFor=null;
+  S.demoProj=false; S.demo=false; S.lineDemo=null; S.replaceId=null; S.view=null; S.tab='plan'; S.focus=null;
+}
 
 // ---------- проекты ИЧ: несколько съёмок в одном проекте, всё хранится в браузере ----------
 const DB = { p: null,
@@ -38,18 +48,32 @@ function storeFiles() {   // геоподоснова и PDF проекта хр
   if (S.pdf && S.pdf.blob && !S.pdf.kept) { S.pdf.kept = true; DB.fput(S.job.id + ':pdf', { name: S.pdf.name, blob: S.pdf.blob }).catch(dbFail); }
 }
 function newJob(name) {
-  let first = false; try { first = !localStorage.getItem('ich.jobs'); localStorage.setItem('ich.jobs', '1'); } catch (e) { /* без хранилища */ }
-  // первому проекту достаётся всё, что было введено до появления проектов; следующие начинаются с чистых таблиц
-  if (!first || S.demoProj) { S.proj = { object: '', wells: [], spans: [] }; S.spec = { text: '', src: '' }; S.set.mode = 'fact'; Object.assign(S.obj, { object: '', ks: '', contract: '', cableL: '' }); ['groundA', 'groundB', 'no', 'cables', 'cover', 'cross', 'projPlan', 'projArc'].forEach(k => { S.gnb[k] = ''; }); }
-  S.demo = false; S.demoProj = false; S.set.start = 'auto'; S.set.net = null; S.gnb.chain = 0;
+  let first=false;
+  try {first=!localStorage.getItem('ich.jobs'); localStorage.setItem('ich.jobs','1');}catch(e){}
+  const pending=S.pendingRD, spec=S.spec;
+  if(!first || S.demo || S.demoProj)resetSession();
+  else {S.set.mode='fact'; S.set.net=null; S.set.start='auto';}
+  if(pending){S.proj.rd=pending;S.pendingRD=null;}
+  if(pending || S.pendingSpec){S.spec=spec;S.pendingSpec=false;}
   S.job = { id: uid(), name: name || 'Новый проект', created: Date.now(), updated: Date.now(), surveys: [] };
   try { localStorage.setItem('ich.job', S.job.id); } catch (e) { /* без хранилища */ }
   if (S.geo) S.geo.kept = false; if (S.pdf) S.pdf.kept = false; storeFiles();
 }
 function addSurvey(name, raw) {
-  if (S.demo || !S.job) { if (S.demo) { S.geo = null; S.pdf = null; } newJob(name.replace(/\.[^.]+$/, '')); }
-  const j = S.job, old = j.surveys.find(v => v.name === name);
-  if (old) { old.raw = raw; old.added = Date.now(); old.on = true; } else j.surveys.push({ id: uid(), name, added: Date.now(), raw, on: true });
+  if (S.demo || !S.job) { if (S.demo) { if(!S.geo?.blob)S.geo = null; } newJob(name.replace(/\.[^.]+$/, '')); }
+  const j = S.job, replacing=S.replaceId && j.surveys.find(v=>v.id===S.replaceId);
+  S.replaceId=null; S.gnb.confirmed=false;
+  const fingerprint=JSON.stringify(raw);
+  const same=j.surveys.find(v=>JSON.stringify(v.raw)===fingerprint);
+  if(same && same!==replacing) { toast('Такая съёмка уже есть в объекте — '+same.name+'. Повторно не добавлена.'); return; }
+  let old=replacing;
+  const file=name;let n=2;
+  while(j.surveys.some(v=>v!==old&&v.name===name)) name=file.replace(/(\.[^.]+)?$/, ' ('+(n++)+')$1');
+  if(old){old.raw=raw;old.added=Date.now();old.on=true;old.name=name;}
+  else {
+    j.surveys.push({id:uid(),name,added:Date.now(),raw,on:true});
+  }
+  S.page=0; S.focus=null;
   S.view = null; S.tab = 'plan'; rebuild(); compute(); render(); save();
   const all = S.parsed.pts.length;
   toast((old ? 'Съёмка обновлена: ' : j.surveys.length > 1 ? 'Съёмка добавлена в проект: ' : 'Открыто: ') + name + ' — ' + raw.length + ' точек' + (j.surveys.length > 1 ? '. Всего в проекте: ' + all : '') + (S.parsed.dups ? '. Повторов точек убрано: ' + S.parsed.dups : ''));
@@ -57,8 +81,8 @@ function addSurvey(name, raw) {
 function openJob(id) {
   return saveJobNow().then(() => DB.get(id)).then(rec => {
     if (!rec) { toast('Проект не найден — возможно, браузер очистил данные.'); return refreshJobs().then(render); }
-    S.demo = false; S.demoProj = false; S.job = { id: rec.id, name: rec.name, created: rec.created, updated: rec.updated, surveys: rec.surveys || [] };
-    if (rec.set) Object.assign(S.set, rec.set); if (rec.proj) S.proj = rec.proj; if (rec.obj) Object.assign(S.obj, rec.obj); if (rec.gnb) Object.assign(S.gnb, rec.gnb); S.spec = rec.spec || { text: '', src: '' };
+    resetSession(); S.pendingRD=null; S.pendingSpec=false; S.job = { id: rec.id, name: rec.name, created: rec.created, updated: rec.updated, surveys: rec.surveys || [] };
+    if (rec.set) Object.assign(S.set, rec.set); if (rec.proj) S.proj = Object.assign(newTables(),rec.proj); if (rec.obj) Object.assign(S.obj, rec.obj); if (rec.gnb) Object.assign(S.gnb, rec.gnb); S.spec = rec.spec || { text: '', src: '' };
     if (S.pdf) URL.revokeObjectURL(S.pdf.url); S.geo = null; S.pdf = null; S.view = null; S.tab = 'plan';
     try { localStorage.setItem('ich.job', id); } catch (e) { /* без хранилища */ }
     rebuild(); compute(); render();
@@ -67,8 +91,8 @@ function openJob(id) {
       return f.blob.arrayBuffer().then(b => { if (!S.job || S.job.id !== id) return; S.geo = { name: f.name, G: I.readGeo(I.decode(new Uint8Array(b), true)), blob: f.blob, kept: true }; compute(); render(); toast('Проект открыт: ' + rec.name + '. Геоподоснова на месте.'); }); }).catch(() => {});
   }).catch(dbFail);
 }
-function closeJob() { return saveJobNow().then(() => { if (S.pdf) URL.revokeObjectURL(S.pdf.url); S.job = null; S.demo = false; S.file = null; S.raw = null; S.parsed = null; S.res = null; S.err = null; S.geo = null; S.pdf = null; try { localStorage.removeItem('ich.job'); } catch (e) { /* без хранилища */ } return refreshJobs(); }).then(render); }
-function exportJob() { const r = jobRec(); download(new TextEncoder().encode(JSON.stringify(Object.assign({ ich: 1, app: 'ИЧ ' + I.APP.version, notice: I.APP.notice }, r))), r.name + '.ich.json', 'application/json'); toast('Проект сохранён в файл: съёмки, таблицы и данные объекта. Геоподоснову и PDF откройте заново на другом компьютере.'); }
+function closeJob() { return saveJobNow().then(() => { if (S.pdf) URL.revokeObjectURL(S.pdf.url); S.job = null; resetSession(); S.pendingRD=null; S.pendingSpec=false; S.file = null; S.raw = null; S.parsed = null; S.res = null; S.err = null; S.geo = null; S.pdf = null; try { localStorage.removeItem('ich.job'); } catch (e) { /* без хранилища */ } return refreshJobs(); }).then(render); }
+function exportJob() { const r = jobRec(); download(new TextEncoder().encode(JSON.stringify(Object.assign({ ich: 1, app: 'ИЧ ' + I.APP.version, notice: I.APP.notice }, r))), r.name + '.ich.json', 'application/json'); toast('Проект сохранён в файл: выезды, оси проекта, привязки и реквизиты. Геоподоснову и PDF откройте заново на другом компьютере.'); }
 function importJob(p) {
   if (!Array.isArray(p.surveys)) { toast('В файле проекта нет съёмок.'); return; }
   saveJobNow().then(refreshJobs).then(() => {
@@ -81,24 +105,30 @@ function importJob(p) {
 let armed = ['', 0]; const twice = (key, msg) => { if (armed[0] === key && Date.now() - armed[1] < 4000) { armed = ['', 0]; return true; } armed = [key, Date.now()]; toast(msg); return false; };
 function jobBlock() {
   const j = S.job;
+  if(S.lineDemo) return '<div class="jobbox"><b>Пример НО · '+(S.lineDemo.second?'2 этапа':'1-й этап')+'</b><p class="fine">Условные данные. Ось 40 м, два выезда по 20 м с общей точкой. Изменения примера не сохраняются.</p><div class="row"><button id="demoStage" class="btn small primary">'+(S.lineDemo.second?'Оставить 1-й этап':'Добавить 2-й этап')+'</button><button id="demoShift" class="btn small">'+(S.lineDemo.shift?'Вернуть проект':'Сместить проект на 2 м')+'</button></div></div>';
   if (!j) return S.demo ? '<div class="jobbox"><b>Пример</b><p class="fine">Условные данные, не сохраняются. Откройте свою съёмку — создастся проект.</p></div>' : '';
   const ses = S.parsed ? S.parsed.sessions : [];
   const li = j.surveys.map((v, i) => { const mine = ses.filter(x => x.s === i), offs = mine.filter(x => x.off).map(x => '+' + x.off);
-    return '<li><label class="chk"><input type="checkbox" data-son="' + i + '"' + (v.on !== false ? ' checked' : '') + '><span><b>' + esc(v.name) + '</b><em>' + dmy(v.added) + ' · ' + v.raw.length + ' т.' + (mine.length > 1 ? ' · выездов: ' + mine.length : '') + (offs.length ? ' · номера на ИЧ: ' + offs.join(', ') : '') + '</em></span></label><button class="btn small danger" data-sdel="' + i + '" title="Убрать съёмку из проекта">✕</button></li>'; }).join('');
+    return '<li><label class="chk"><input type="checkbox" data-son="' + i + '"' + (v.on !== false ? ' checked' : '') + '><span><b>' + esc(v.name) + '</b><em>' + dmy(v.added) + ' · ' + v.raw.length + ' т.' + (mine.length > 1 ? ' · выездов: ' + mine.length : '') + (offs.length ? ' · номера на ИЧ: ' + offs.join(', ') : '') + '</em></span></label><button class="btn small" data-replace="' + i + '" title="Заменить эту съёмку исправленным файлом">↻</button><button class="btn small danger" data-sdel="' + i + '" title="Убрать съёмку из проекта">✕</button></li>'; }).join('');
   return '<div class="jobbox"><label class="fld">Проект ИЧ<input id="jobname" value="' + esc(j.name) + '"></label>'
     + '<h3 class="sh">Съёмки проекта</h3>' + (li ? '<ul class="survs">' + li + '</ul>' : '<p class="fine">Съёмок пока нет.</p>')
     + '<div class="row"><button class="btn small primary" id="sadd">Добавить съёмку…</button><button class="btn small" id="jsave" title="Файл проекта: для переноса на другой компьютер и про запас">В файл</button></div>'
-    + (ses.length > 1 ? '<label class="fld">Стыковать съёмки: точки ближе, см<input id="jjoin" inputmode="decimal" value="' + esc(String(S.set.join == null ? 10 : S.set.join)) + '"></label>' : '')
-    + '<p class="fine">Проект сохраняется в браузере сам. Новая съёмка дополняет ИЧ; файл с тем же именем заменяет прежний.</p></div>';
+    + (ses.length > 1 ? '<label class="fld">Стыковка в плане, до включительно, см<input id="jjoin" inputmode="decimal" value="' + esc(String(S.set.join == null ? 10 : S.set.join)) + '"></label>' : '')
+    + '<p class="fine">Проект сохраняется в браузере сам. Одноимённый файл добавляется отдельным этапом. Кнопка ↻ заменяет выбранный выезд.</p></div>';
 }
 function bindJob() {
   const nm = $('#jobname'); if (!nm) return;
   nm.onchange = () => { const v = nm.value.trim(); if (!v) { nm.value = S.job.name; return; } S.job.name = v; S.file = v; save(); render(); };
+  document.querySelectorAll('[data-replace]').forEach(b=>b.onclick=()=>{
+    const v=S.job.surveys[+b.dataset.replace];
+    if(!twice('replace'+v.id,'Чтобы заменить выезд «'+v.name+'», нажмите ↻ ещё раз.'))return;
+    S.pickFor='replace:'+v.id;pick('.dxf,.are,.pco');
+  });
   $('#sadd').onclick = () => { S.pickFor = null; pick('.dxf,.are,.pco'); };
   $('#jsave').onclick = exportJob;
   const jj = $('#jjoin'); if (jj) jj.onchange = () => { const v = num(jj.value); S.set.join = v == null || v < 0 ? 10 : v; save(); compute(); render(); };
-  document.querySelectorAll('[data-son]').forEach(c => c.onchange = () => { S.job.surveys[+c.dataset.son].on = c.checked; S.view = null; rebuild(); compute(); render(); save(); });
-  document.querySelectorAll('[data-sdel]').forEach(b => b.onclick = () => { const i = +b.dataset.sdel, v = S.job.surveys[i]; if (!twice('s' + v.id, 'Нажмите ✕ ещё раз, чтобы убрать съёмку «' + v.name + '» из проекта.')) return; S.job.surveys.splice(i, 1); S.view = null; rebuild(); compute(); render(); save(); });
+  document.querySelectorAll('[data-son]').forEach(c => c.onchange = () => { S.job.surveys[+c.dataset.son].on = c.checked; S.gnb.confirmed=false; S.view = null; rebuild(); compute(); render(); save(); });
+  document.querySelectorAll('[data-sdel]').forEach(b => b.onclick = () => { const i = +b.dataset.sdel, v = S.job.surveys[i]; if (!twice('s' + v.id, 'Нажмите ✕ ещё раз, чтобы убрать съёмку «' + v.name + '» из проекта.')) return; S.job.surveys.splice(i, 1); S.gnb.confirmed=false; S.view = null; rebuild(); compute(); render(); save(); });
 }
 function jobsList() {
   return '<div class="jobs"><h2>Проекты ИЧ</h2>' + (S.jobs.length ? '<ul class="joblist">' + S.jobs.map(j => '<li><button class="job" data-job="' + j.id + '"><b>' + esc(j.name) + '</b><span>съёмок: ' + j.ns + ' · точек: ' + j.np + ' · изменён ' + dmy(j.updated) + '</span></button><button class="btn small danger" data-jdel="' + j.id + '">Удалить</button></li>').join('') + '</ul>'
@@ -108,7 +138,7 @@ function jobsList() {
 function bindJobs() {
   document.querySelectorAll('[data-job]').forEach(b => b.onclick = () => openJob(b.dataset.job));
   document.querySelectorAll('[data-jdel]').forEach(b => b.onclick = () => { const j = S.jobs.find(x => x.id === b.dataset.jdel); if (!twice('j' + j.id, 'Нажмите «Удалить» ещё раз: проект «' + j.name + '» со съёмками будет удалён из браузера.')) return; DB.del(j.id).then(refreshJobs).then(render).catch(dbFail); });
-  const mk = () => { const v = $('#newjob').value.trim(); if (!v) { toast('Впишите название проекта.'); $('#newjob').focus(); return; } if (S.pdf) URL.revokeObjectURL(S.pdf.url); S.geo = null; S.pdf = null; newJob(v); rebuild(); compute(); render(); save(); };
+  const mk = () => { const v = $('#newjob').value.trim(); if (!v) { toast('Впишите название проекта.'); $('#newjob').focus(); return; } newJob(v); rebuild(); compute(); render(); save(); };
   $('#newjobb').onclick = mk; $('#newjob').onkeydown = e => { if (e.key === 'Enter') mk(); };
   $('#jobfile').onclick = () => pick('.json');
 }
@@ -155,14 +185,21 @@ function compute() {
   S.res = null; S.err = null; S.det = null; S.netSel = null;
   if (!S.parsed) return;
   try {
-    const P = S.parsed.pts;
+    let P = S.parsed.pts;
     if (S.job && !S.job.surveys.length) throw new Error('В проекте пока нет съёмок. Нажмите «Добавить съёмку…» слева или перетащите файл в окно.');
     const det = S.det = I.detectNets(P);
     const f = det.found.find(x => x.net.id === S.set.net) || det.found.find(x => x.net.kind) || det.found[0];
     if (!f) throw new Error('В съёмке нет кодов известных сетей (476, 491, 4041…). Проверьте коды точек.');
     const net = S.netSel = f.net;
     if (!net.kind) throw new Error('Сеть «' + net.name + '» распознана, но ИЧ для неё программа пока не строит. Пришлите образец ИЧ этой сети — научим.');
-    if (net.kind === 'line') { computeLine(P, net); return; }
+    if (net.kind === 'line') {
+      // После следующего выезда с точками другой сети остаёмся на прежней ИЧ.
+      if(!S.set.net)S.set.net=net.id;
+      computeLine(P, net); return;
+    }
+    const withoutH=P.filter(p=>p.H==null&&[net.well,net.pipe,net.neck,net.cas,'99'].includes(p.code));
+    if(withoutH.length)throw Error('Для профиля нужны отметки H. Проверьте т. '+withoutH.map(p=>p.n).join(', ')+'.');
+    P=P.filter(p=>p.H!=null);
     if (net.kind === 'gnb') { computeGnb(P); return; }
     const proj = hasProject() ? S.proj : null;
     const names = proj ? proj.wells.map(w => w.name) : null;
@@ -172,7 +209,7 @@ function compute() {
       const sc = seq => seq.reduce((t, w, i) => t + (proj.wells[i].top != null ? Math.abs(w.top - proj.wells[i].top) : 0), 0);
       if (sc(m.order.slice().reverse()) < sc(m.order)) m = I.build(P, m.order[m.order.length - 1].c.n, names, net);
     }
-    const fit = proj && S.set.mode === 'fit', tol = fit ? (num(S.set.tol) || 0) / 100 : null;
+    const fit = proj && proj.wells.length===m.order.length && S.set.mode === 'fit', tol = fit ? (num(S.set.tol) || 0) / 100 : null;
     let mode = fit ? 'подогнано под проект, допуск ' + (num(S.set.tol) || 0) + ' см' : 'по фактической съёмке';
     const rows = proj ? I.compare(m.order, m.route, proj, tol) : null;
     const D = geoDwg(P);
@@ -193,22 +230,102 @@ function compute() {
 }
 
 function computeLine(P, net) {
-  const names = S.proj.poles && S.proj.poles.some(Boolean) ? S.proj.poles : null, o = S.obj;
-  const m = I.buildLine(P, net, names, { join: (S.set.join == null ? 10 : +S.set.join) / 100, pref: o.polePref, add: (S.proj.links || {}).add, cut: (S.proj.links || {}).cut });
-  I.numberPickets(m, !!S.set.rev);
-  const lay = I.sheetNO(m, { fmt: S.set.fmt }), D = new I.Dwg(); D.geoN = 0;
-  if (S.geo) {   // окно геоподосновы разбирается один раз на окно листа: правка полей штампа не пересчитывает его заново
-    const key = lay.win.map(v => v.toFixed(2)).join(' '), G = S.geo;
-    if (!G.cache || G.cache.key !== key) { const T = new I.Dwg(); I.addGeo(T, G.G, lay.win); G.cache = { key, e: I.clipPrims(T.e, lay.win), lc: T.lc }; }
-    D.e = G.cache.e.slice(); D.lc = Object.assign({}, G.cache.lc); D.geoN = G.cache.e.length;
+  const proj=S.proj, o=S.obj;
+  const m=I.buildLine(P, net, null, {join:(S.set.join??10)/100,pref:o.polePref,add:proj.links?.add,cut:proj.links?.cut});
+  I.numberStages(m,proj,!!S.set.rev);
+  const check=I.compareNO(m,proj.rd,proj.selection||{});
+  const sheets=I.sheetsNO(m,{fmt:S.set.fmt});
+  S.page=Math.min(sheets.length-1,Math.max(0,S.page||0));
+  const lay=sheets[S.page];
+  const options={...o,marks:!!S.set.marks,dims:S.set.dims!==false,nums:S.set.nums!==false,dimStyle:S.set.dimStyle,bySurvey:!!S.set.bySurvey};
+  const D=I.makeSheetNO(m,lay,options,S.geo);
+  m.trench=m.edges.reduce((v,e)=>v+e.len,0); m.sheet=lay;
+  const warn=I.reviewNotes(m,check,D,options,S.parsed);
+  const records=I.reviewRows(check);
+  const spec=I.parseSpec(S.spec.text);
+  if(S.job?.surveys.some(s=>s.on===false))warn.push('Не все выезды включены. В комплект попадут только отмеченные съёмки.');
+  if(S.demo)warn.push('Учебный пример. Для подачи загрузите фактическую съёмку, геоподоснову и РД.');
+  const diameters=[...new Set(m.runs.map(r=>r.comp?.d).filter(Boolean))];
+  if(spec.pipes.length) for(const d of diameters) if(!spec.pipes.some(p=>p.d===d))warn.push('В спецификации проекта нет трубы Ø'+d+' мм. Проверьте состав участка.');
+  if(o.cable && spec.cables.length){
+    const c=I.parseSpec('Кабель '+o.cable).cables[0];
+    if(!c||!spec.cables.some(s=>s.mark.toLowerCase()===c.mark.toLowerCase() && s.cores===c.cores && s.sec===c.sec))
+      warn.push('Введённый кабель не найден в спецификации проекта. Проверьте марку и сечение.');
   }
-  let k = D.e.length; I.drawNO(D, m, { marks: !!S.set.marks, dims: S.set.dims !== false, nums: S.set.nums !== false, ncab: o.ncab, dimStyle: S.set.dimStyle, bySurvey: !!S.set.bySurvey }); D.mark('plan', k);
-  k = D.e.length; I.drawSheetNO(D, m, Object.assign({}, o, { dimStyle: S.set.dimStyle }), lay); D.mark('sheet', k);
-  k = D.e.length; I.drawLineTable(D, m, lay.X0, lay.Y0 - 30); D.mark('table', k); D.mark('all', 0);
-  m.trench = m.edges.reduce((t, e) => t + e.len, 0); m.sheet = lay;
-  if (!lay.fits) m.warn.push('Трасса не помещается в окно плана на листе ' + lay.fmt + ' в М1:500. Выберите формат больше.');
-  S.res = { kind: 'line', D, m, warn: m.warn, mode: net.name + ': план, лист и ведомость участков' };
+  S.res={kind:'line',m,D,check,sheets,options,records,spec,warn,mode:net.name+' · по фактической съёмке'};
 }
+function downloadLine(all,print=false) {
+  const r=S.res, m=r.m, state=I.reviewState(r.check);
+  if(!m.edges.length) {toast('Сначала соедините точки трассы.');return;}
+  if(state.control.length) {
+    S.tab='review'; S.filter='ИЧ / КГС';render();
+    toast('ИЧ расходится с КГС более чем на 10 см. Проверьте стыковку и исходные точки.');return;
+  }
+  const sheetIssues=[];
+  const pages=all?r.sheets:[m.sheet],base=baseName().replace(/[\\/:*?"<>|]/g,'_'),output=[],printPages=[],geo=S.geo?{G:S.geo.G}:null;
+  let draft=!!(r.warn.length||state.need||r.check.pending.length||r.check.rest?.length);
+  try {
+    for(const lay of pages) {
+      const D=I.makeSheetNO(m,lay,{...r.options,bySurvey:false},geo);
+      if(!D.geoN)throw Error('Лист '+lay.page+' без геоподосновы. Проверьте охват и координаты.');
+      if(D.warnings.length){
+        draft=true;
+        for(const issue of D.warnings)sheetIssues.push('Лист '+lay.page+' · '+issue);
+      }
+      const [x0,y0,x1,y1]=lay.win;
+      D.auditPoints=m.points.filter(p=>p.x>=x0 && p.y>=y0 && p.x<=x1 && p.y<=y1);
+      const bytes=I.toDXF(D), issues=I.checkSheet(bytes,m,lay);
+      if(issues.length)throw Error('Контроль выгрузки · лист '+lay.page+' · '+issues.slice(0,4).join(', '));
+      if(print){printPages.push({D,lay});continue;}
+      output.push([base+' — ИЧ'+(lay.count>1?' — лист '+lay.page:'')+'.dxf',bytes]);
+    }
+    if(print){I.printNO(printPages.map(p=>({...p,draft})));return;}
+    const prefix=draft?'На проверку — ':'';
+    if(all) {
+      output.push(['Сверка.csv',I.reviewCSV({...r,warn:[...new Set([...r.warn,...sheetIssues])]})],[base+' — каталог.xlsx',I.catalogXlsx(S.obj,catalogPoints(),true)]);
+      download(I.zip(output),prefix+base+' — комплект.zip','application/zip');
+    } else download(output[0][1],prefix+output[0][0],'application/dxf');
+    toast((draft?'Проверьте замечания и охват этапа в «Контроле». ':'')+'Сохранено листов — '+pages.length+'. Координаты DXF проверены.');
+  }catch(e){toast(e.message);}
+}
+function bindReview(r) {
+  const proj=S.proj, c=r.check;
+  const on=(id,fn,ev='onclick')=>{const el=$('#'+id);if(el)el[ev]=fn;};
+  const rebuildLine=()=>{S.view=null;compute();save();render();};
+  on('demoStage',()=>{S.lineDemo.second=!S.lineDemo.second;refreshDemo();});
+  on('demoShift',()=>{S.lineDemo.shift=!S.lineDemo.shift;refreshDemo();});
+  on('rdOpen',()=>{S.pickFor='proj';pick('.dxf');});
+  on('rdshow',e=>{proj.hideRD=!e.target.checked;save();render();},'onchange');
+  on('applyLayers',()=>{
+    const chosen=(key,list)=>[...document.querySelectorAll('[data-lset="'+key+'"]:checked')].map(e=>list[Number(e.value)]);
+    proj.selection={axes:chosen('axes',c.rd.layers),nodes:chosen('nodes',c.rd.nodeLayers)};
+    rebuildLine();
+  });
+  on('autoLayers',()=>{proj.selection={};rebuildLine();});
+  on('sheetChoice',e=>{S.page=+e.target.value;S.focus=null;S.tab='sheet';rebuildLine();},'onchange');
+  on('rfilter',e=>{S.filter=e.target.value;render();},'onchange');
+  on('printNO',()=>{clearTimeout(deb);compute();save();if(S.res?.kind==='line')downloadLine(true,true);});
+  on('allSheets',()=>{clearTimeout(deb);compute();save();if(S.res?.kind==='line')downloadLine(true);});
+  const csv=()=>{compute();if(S.res?.kind==='line')download(I.reviewCSV(S.res),baseName()+' — сверка.csv','text/csv;charset=utf-8');};
+  on('rdcsv',csv);on('rdcsv2',csv);
+  on('useSpec',()=>{
+    const cables=r.spec.cables,pipes=r.spec.pipes;
+    if(!S.obj.cable && cables.length===1){const a=cables[0];S.obj.cable=a.mark+' '+a.cores+'x'+String(a.sec).replace('.',',')+(a.volt?'–'+a.volt:'');}
+    const diam=[...new Set(r.m.runs.filter(t=>!t.cas).map(t=>t.comp?.d).filter(Boolean))], rows=pipes.filter(p=>p.d===diam[0]);
+    if(!S.obj.pipe && diam.length===1 && rows.length===1) {
+      const a=rows[0]; S.obj.pipe=['Труба',a.mat,'Ø'+a.d+'мм',a.sdr?'SDR '+a.sdr:'',a.gost].filter(Boolean).join(' ');
+    }
+    rebuildLine();toast('Заполнены только пустые поля с однозначным выбором. Проверьте материалы по факту.');
+  });
+  document.querySelectorAll('[data-focus]').forEach(b=>b.onclick=()=>focusPoint(r.records[+b.dataset.focus].p));
+}
+function focusPoint(p) {
+  const i=S.res.sheets.findIndex(s=>p.x>=s.win[0]&&p.y>=s.win[1]&&p.x<=s.win[2]&&p.y<=s.win[3]);
+  if(i>=0)S.page=i;
+  S.tab='plan';S.focus={x:p.x,y:p.y};S.proj.hideRD=false;
+  S.view=[p.x-12,-p.y-8,24,16];compute();render();
+}
+
 // ---------- ручная правка связей НО ----------
 const PKEY = p => p.x.toFixed(3) + ',' + p.y.toFixed(3), samePair = (c, a, b) => (c[0] === a && c[1] === b) || (c[0] === b && c[1] === a);
 function toggleLink(m, a, b) {
@@ -246,22 +363,22 @@ function catalogPoints() {
 }
 function objForm() {
   const o = S.obj, f = (id, lab, ph) => '<label class="fld">' + lab + '<input data-obj="' + id + '" value="' + esc(o[id] || '') + '"' + (ph ? ' placeholder="' + esc(ph) + '"' : '') + '></label>';
-  const kinds = ['кабеля наружного освещения', 'кабеля наружного освещения ожидания', 'кабеля наружного электроснабжения', 'кабельной канализации'];
+  const kinds = ['кабеля наружного освещения', 'кабеля наружного освещения ожидания', 'кабеля наружного электроснабжения', 'кабельной канализации','телефонной канализации'];
   return '<h3>Объект и каталог координат</h3><p class="hint">Для титула каталога и надписей на ИЧ. Сохраняется в браузере.</p>'
     + f('org', 'Организация', 'ООО «…»')
-    + '<label class="fld">Каталог координат точек<select data-obj="kind">' + kinds.map(k => '<option' + (o.kind === k ? ' selected' : '') + '>' + k + '</option>').join('') + '</select></label>'
+    + '<label class="fld">Вид сети в штампе и каталоге<select data-obj="kind">' + kinds.map(k => '<option' + (o.kind === k ? ' selected' : '') + '>' + k + '</option>').join('') + '</select></label>'
     + '<label class="fld">Объект<textarea data-obj="object" rows="3" placeholder="Комплексное благоустройство …">' + esc(o.object || '') + '</textarea></label>'
     + '<div class="two">' + f('ks', 'КС №', '48888-23,5851-24') + f('contract', 'N договора', '6/05911-23') + '</div>'
     + '<div class="two">' + f('author', 'Составитель') + f('device', 'Прибор') + '</div>'
-    + (S.res && S.res.kind === 'line' ? '<details class="grp" open><summary>Лист НО: штамп</summary>'
+    + (S.res && S.res.kind === 'line' ? '<details class="grp" open><summary>Лист НО / ЭС · штамп</summary>'
       + f('designer', 'Проектная организация', 'ООО «…»') + '<div class="two">' + f('projNo', '№ проекта', '01-02-…-ЛО') + f('ops', 'Согласование с ОПС №', '3432-26') + '</div>'
       + '<div class="two">' + f('insp', 'Инспекция', 'Административная инспекция СЗАО') + f('order', 'Ордер №') + '</div>'
       + '<div class="two">' + f('yStart', 'Стр-во начато', '2026') + f('yEnd', 'Стр-во окончено', '2026') + '</div>'
       + '<div class="two">' + f('post1', 'Должность 1', 'Зам. ген. директора') + f('name1', 'Фамилия') + '</div><div class="two">' + f('post2', 'Должность 2', 'Нач. ПТО') + f('name2', 'Фамилия') + '</div><div class="two">' + f('post3', 'Должность 3', 'Геодезист') + f('name3', 'Фамилия') + '</div>'
       + '<div class="two">' + f('sheet', 'Лист', '1') + f('sheets', 'Листов', '1') + '</div></details>'
-      + '<details class="grp" open><summary>Лист НО: кабель, траншея, спецификация</summary>'
+      + '<details class="grp" open><summary>Лист НО / ЭС · кабель, траншея, спецификация</summary>'
       + '<div class="two">' + f('ncab', 'Кабелей в траншее', '1') + f('cable', 'Марка кабеля', 'ВБШв 5х16') + '</div>'
-      + '<div class="two">' + f('pipe', 'Труба', 'Труба ПЭ ∅63мм') + f('depth', 'Глубина, м', '0,7') + '</div>'
+      + '<div class="two">' + f('pipe', 'Труба', 'Труба ПЭ ∅63мм') + f('depth', 'Глубина до оси, м', 'по измерениям') + '</div>'
       + '<div class="two">' + f('trenchW', 'Ширина траншеи, м', '0,3') + f('polePref', 'Опоры по умолчанию', 'оп.') + '</div>'
       + '<label class="fld">Спецификация оборудования: строка — «№ опор; тип опоры, светильник; цоколь; кол.»<textarea data-obj="spec" rows="3" placeholder="№Б1 – Б96; Осветительная система …; ; 96">' + esc(o.spec || '') + '</textarea></label>'
       + '<label class="fld">Примечания — добавятся к стандартным, по строке<textarea data-obj="notes" rows="2" placeholder="Пересекаемые коммуникации находятся ниже проложенной трассы.">' + esc(o.notes || '') + '</textarea></label></details>' : f('cableL', 'L кабеля (для надписи, необязательно)', 'ВБШв 4х16 - 454м'))
@@ -272,58 +389,75 @@ function objForm() {
 function bindObj() {
   document.querySelectorAll('[data-obj]').forEach(el => {
     const k = el.dataset.obj;
-    el.oninput = el.onchange = () => { S.obj[k] = el.type === 'checkbox' ? el.checked : el.value; save(); if (!['z', 'kind', 'author'].includes(k)) later(); };
+    el.oninput = el.onchange = () => { S.obj[k] = el.type === 'checkbox' ? el.checked : el.value; save(); if (k !== 'z') later(); };
   });
   const b = $('#cat'); if (b) b.onclick = () => {
     const pts = catalogPoints(); if (!pts.length) { toast('Нет точек сети для каталога.'); return; }
-    download(I.catalogXlsx(S.obj, pts, !!S.obj.z), baseName() + ' — каталог координат.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    download(I.catalogXlsx(S.res?.kind==='wells'?{...S.obj,kind:'телефонной канализации'}:S.obj, pts, !!S.obj.z), baseName() + ' — каталог координат.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     toast('Каталог: ' + pts.length + ' точек.');
   };
 }
 
 // ---------- открытие файлов ----------
-async function openFile(f) {
+async function openFile(f, purpose=null) {
   try {
     const bytes = new Uint8Array(await f.arrayBuffer()), ext = (f.name.match(/\.[^.]+$/) || [''])[0].toLowerCase();
     let raw;
+    if (purpose?.startsWith('replace:') && !['.are','.pco','.dxf'].includes(ext))throw Error('Для замены нужен файл съёмки.');
     if (ext === '.json') { const pj = JSON.parse(new TextDecoder().decode(bytes)); if (pj && pj.ich) importJob(pj); else loadProject(pj); return; }
-    const purpose = S.pickFor; S.pickFor = null;
+
     if (ext === '.pdf') { if (S.pdf) URL.revokeObjectURL(S.pdf.url); S.pdf = { name: f.name, url: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })), blob: f }; storeFiles(); S.tab = 'pdf'; render(); toast('Проект открыт: ' + f.name + '. Сверяйте на вкладке «Проект»; спецификацию вставьте справа или откройте DXF проекта.'); return; }
     if (ext === '.dxf' && purpose === 'proj') { loadProjDXF(f.name, I.decode(bytes, true)); return; }
     if (ext === '.dxf' && purpose === 'geo') { loadGeo(f.name, I.decode(bytes, true), f); return; }
-    if (ext === '.dxf') { const txt = I.decode(bytes, true); raw = I.readDXF(txt); if (!raw.length) { if (/проект|иот|спец|ИОТ/i.test(f.name)) loadProjDXF(f.name, txt); else loadGeo(f.name, txt, f); return; } }
+    if (ext === '.dxf') { const txt = I.decode(bytes, true); raw = I.readDXF(txt);
+      if(!raw.length && purpose?.startsWith('replace:'))throw Error('Нет точек для замены выезда.');
+      if (!raw.length) { if (/проект|иот|спец|ИОТ/i.test(f.name)) loadProjDXF(f.name, txt); else if(S.geo) { toast('DXF без точек. Выберите «Геоподоснова» или «РД (проект)», чтобы не заменить файл по ошибке.'); }
+      else loadGeo(f.name, txt, f); return; } }
     else if (ext === '.are' || ext === '.pco') raw = I.readARE(I.decode(bytes, false));
     else { toast('Не знаю такой формат: ' + f.name + '. Нужен DXF, .are, .pco или проект .json.'); return; }
     if (!raw.length) { toast(ext === '.dxf' ? 'В файле нет точек-блоков _block2 с отметкой.' : 'В файле не нашлось точек.'); return; }
+    if (purpose?.startsWith('replace:')) {
+      const id=purpose.slice(8);
+      if(!S.job?.surveys.some(v=>v.id===id))throw Error('Проект изменился. Выберите выезд заново.');
+      S.replaceId=id;
+    }
     addSurvey(f.name, raw);
   } catch (e) { toast('Не удалось прочитать ' + f.name + ': ' + e.message); }
 }
 function loadGeo(name, txt, blob) {
   toast('Читаю геоподоснову ' + name + '…');
-  setTimeout(() => {
-    try { const G = I.readGeo(txt); S.geo = { name, G, blob }; storeFiles(); compute(); render(); toast('Геоподоснова: ' + name + ' — ' + G.layers.size + ' слоёв. На ИЧ ложится окно вокруг сети.'); }
+  {
+    try { const G = I.readGeo(txt); if(!G.model.length)throw Error('В файле нет геометрии модели.'); S.geo = { name, G, blob }; storeFiles(); compute(); render(); toast('Геоподоснова: ' + name + ' — ' + G.layers.size + ' слоёв. На ИЧ ложится окно вокруг сети.'); }
     catch (e) { toast('Не удалось прочитать геоподоснову: ' + e.message); }
-  }, 30);
+  }
 }
 function loadProjDXF(name, txt) {
   try {
     const G = I.readGeo(txt), rows = I.textRows(G), sp = I.parseSpec(rows.join('\n'));
     const keep = [...sp.pipes, ...sp.cables].map(x => x.src);
-    if (!keep.length) { toast('В DXF проекта не нашлось строк с трубами и кабелями.'); return; }
-    S.spec = { text: [...new Set(keep)].join('\n'), src: name + ' (' + keep.length + ' строк)' }; save(); compute(); render();
-    toast('Спецификация из ' + name + ': труб ' + sp.pipes.length + ', кабелей ' + sp.cables.length + '. Проверьте справа.');
+    const rd=I.readDesign(G,name);
+    if(!keep.length && !rd.segments.length && !rd.nodes.length)throw Error('Нет осей, опор или спецификации в модели DXF.');
+    if(rd.segments.length || rd.nodes.length) {
+      S.proj.rd=rd; S.proj.selection={}; S.proj.hideRD=false; S.focus=null; S.filter='all';
+      if(!S.job)S.pendingRD=rd;
+      S.set.mode='fact';S.tab='plan';S.view=null;
+    }
+    if(!S.job)S.pendingSpec=true;
+    S.spec={text:[...new Set(keep)].join('\n'),src:name+' ('+keep.length+' строк)'};
+    S.gnb.confirmed=false;save();compute();render();
+    toast('Прочитано из '+name+' — отрезков '+rd.segments.length+', объектов '+rd.nodes.length+', строк спецификации '+keep.length+'.'+(!rd.segments.length&&!rd.nodes.length?' Загружена только спецификация.':''));
   } catch (e) { toast('Не удалось прочитать проект: ' + e.message); }
 }
 function loadProject(p) {
   if (!p || !Array.isArray(p.wells)) { toast('Это не файл проекта ИЧ (нет списка колодцев).'); return; }
   S.demoProj = false;
-  S.proj = { object: p.object || '', wells: p.wells.map(w => Object.assign({ name: '', type: '', top: null, bottom: null, neck: null, pipe_in: null, pipe_out: null }, w)),
+  S.proj = { ...S.proj, object: p.object || '', wells: p.wells.map(w => Object.assign({ name: '', type: '', top: null, bottom: null, neck: null, pipe_in: null, pipe_out: null }, w)),
     spans: (p.spans || []).map(s => Object.assign({ n: null, d: null, len: null, casing: null }, s)) };
   if (S.set.mode === 'fact' && S.parsed) toast('Проект загружен. Чтобы подогнать ИЧ, выберите «Под проект».'); else toast('Проект загружен.');
   save(); compute(); render();
 }
 function fillRows() {
-  if (S.res && S.res.kind === 'line') { const p = S.res.m.poles, old = S.proj.poles || []; S.proj.poles = p.map((q, i) => old[i] || q.name); save(); compute(); render(); toast('Опор: ' + p.length + '. Впишите имена из проекта или вставьте столбец из Excel.'); return; }
+  if (S.res && S.res.kind === 'line') { const p = S.res.m.poles; S.proj.editNames=true; save(); compute(); render(); toast('Опор: ' + p.length + '. Впишите имена из проекта или вставьте столбец из Excel.'); return; }
   if (!S.res) { toast('Сначала откройте съёмку.'); return; }
   const o = S.res.order, r = S.res.route, W = S.proj.wells, P = S.proj.spans;
   S.proj.wells = o.map((w, i) => W[i] || { name: 'К-' + (i + 1), type: w.type, top: null, bottom: null, neck: null, pipe_in: null, pipe_out: null });
@@ -365,19 +499,28 @@ function netsBlock() {
   if (d.unknown.length) h += '<p class="issue">Неизвестные коды: ' + esc(d.unknown.join(', ')) + '</p>';
   return h;
 }
+function renamePole(m,p,value) {
+  const names=S.proj.poleNames;
+  for(const [key,pk] of Object.entries(S.proj.pickets))if(pk===p.pk)delete names[key];
+  if(value) for(const {source,point} of m.sourcePairs)if(point===p)names[PKEY(source)]=value;
+}
 function renderLine() {
   const r = S.res, m = r.m;
   let side = geoBlock() + '<h2>Съёмка</h2><ul class="files"><li class="gen">' + esc(S.file) + '</li><li>точек сети: ' + m.points.length + ', опор: ' + m.poles.length + ', участков: ' + m.runs.length + '</li>' + (m.joined ? '<li>съёмки состыкованы в ' + m.joined + ' т.</li>' : '') + (m.manAdd || m.manCut ? '<li>связи вручную: добавлено ' + m.manAdd + ', убрано ' + m.manCut + ' <button class="btn small danger" id="lkreset">Сбросить</button></li>' : '') + '</ul>' + netsBlock();
   side += '<h3 class="sh">Итого по составу</h3><ul class="files">' + Object.keys(m.tot).sort().map(k => '<li>' + esc(k) + ' — <b>' + fnum(m.tot[k]) + ' м</b></li>').join('') + '<li>Lтр — <b>' + fnum(m.trench, 2) + ' м</b></li></ul>';
   if (r.warn.length) side += '<h3 class="sh">Замечания</h3><div class="issues">' + r.warn.map(t => '<p class="issue">' + esc(t) + '</p>').join('') + '</div>';
   side += '<h3 class="sh">Опоры</h3><div class="objs">' + m.poles.map((p, i) => '<button class="obj" data-pole="' + i + '"><span class="obj-no">' + esc(p.name) + '</span><span class="obj-net">пикет ' + p.pk + ' · отм. ' + fnum(p.H) + '</span></button>').join('') + '</div>';
-  const ltabs = [['plan', 'План'], ['sheet', 'Лист'], ['table', 'Ведомость']].concat(S.pdf ? [['pdf', 'Проект']] : []);
+  const status=I.reviewState(r.check);
+  const ltabs = [['plan', 'План'],['review','Контроль'+(status.need?' !':'')], ['sheet', 'Лист'], ['table', 'Ведомость']].concat(S.pdf ? [['pdf', 'Проект']] : []);
   if (!ltabs.some(t => t[0] === S.tab)) S.tab = 'plan';
   let desk = '<div class="tabs">' + ltabs.map(t => '<button class="tab' + (S.tab === t[0] ? ' on' : '') + '" data-tab="' + t[0] + '">' + t[1] + '</button>').join('')
     + '<div class="zoombar">' + (S.tab === 'plan' ? '<button class="btn small' + (S.link.on ? ' primary' : '') + '" id="lkb" title="Добавить или убрать отрезок трассы: щёлкните две точки">Связи</button>' : '') + '<button class="btn small" id="zout">−</button><button class="btn small" id="zin">+</button><button class="btn small" id="zfit">Целиком</button></div></div>'
-    + (S.tab === 'pdf' ? pdfDesk() : '<div class="desk-scroll" id="vp"><svg id="svg" class="draw" xmlns="http://www.w3.org/2000/svg"><g fill="none">' + I.toSVG({ e: r.D.e.slice(r.D.geoN || 0) }) + '</g>' + linkLayer(m) + '</svg></div><p class="desk-hint">' + (S.link.on && S.tab === 'plan' ? '<b>Правка связей:</b> щёлкните одну точку, потом другую — отрезок между ними появится, а если он уже есть — исчезнет. Сдвиг и приближение работают как обычно.' : 'колёсико — приближение · тащить — сдвиг · двойной щелчок — ближе · 0 — целиком') + '</p>');
-  const P = S.proj.poles || [];
-  let card = '<div class="card-head"><h2>Построение</h2></div><p class="fine">' + esc(m.net.name) + ': лист ' + m.sheet.fmt + ' — план 1:500 с пикетами, длинами и опорами, разрез траншеи, спецификация, итоги, штамп. Профиль для НО не нужен.</p>'
+    + (S.tab==='review'?I.reviewTable(r,S.filter):S.tab === 'pdf' ? pdfDesk() : '<div class="desk-scroll" id="vp"><svg id="svg" class="draw" xmlns="http://www.w3.org/2000/svg"><g fill="none">' + I.toSVG({ e: r.D.e.slice(r.D.geoN || 0) }) + '</g>' + (S.tab==='plan'&&!S.proj.hideRD?I.reviewSVG(r.check,S.focus?[S.focus.x-20,S.focus.y-20,S.focus.x+20,S.focus.y+20]:m.sheet.win):'') + (S.tab==='plan'&&S.focus?'<circle cx="'+S.focus.x+'" cy="'+(-S.focus.y)+'" r="1.45" fill="none" stroke="#009c81" style="stroke-width:3"/>':'') + linkLayer(m) + '</svg></div><p class="desk-hint">' + (S.link.on && S.tab === 'plan' ? '<b>Правка связей:</b> щёлкните одну точку, потом другую — отрезок между ними появится, а если он уже есть — исчезнет. Сдвиг и приближение работают как обычно.' : 'колёсико — приближение · тащить — сдвиг · двойной щелчок — ближе · 0 — целиком') + '</p>');
+  const P = S.proj.editNames ? m.poles.map(p=>S.proj.poleNames[PKEY(p)]||'') : [];
+  const pageSelect=r.sheets.length>1?'<label class="fld">Лист для просмотра<select id="sheetChoice">'+r.sheets.map((l,i)=>'<option value="'+i+'"'+(i===S.page?' selected':'')+'>'+l.page+' из '+l.count+' · '+l.fmt+'</option>').join('')+'</select></label>':'';
+  const material=S.spec.text ? '<details class="grp"><summary>Спецификация · '+esc(S.spec.src)+'</summary><p class="fine specTxt">'+esc(S.spec.text)+'</p><button class="btn small" id="useSpec">Заполнить пустые поля по спецификации</button></details>' : '';
+  if(S.tab==='plan' && r.check.rd && !S.proj.hideRD)desk+='<div class="legendrd"><b>┅ Проект</b> <strong>● За допуском</strong> <span>○ Уточнить</span> <em>○ ИЧ / КГС</em></div>';
+  let card = '<div class="card-head"><h2>НО и ЭС</h2></div>' + I.reviewBox(r,S.proj)+pageSelect+material+'<p class="fine">' + esc(m.net.name) + ': лист ' + m.sheet.fmt + ' — план 1:500 с пикетами, длинами и опорами, разрез траншеи, спецификация, итоги, штамп. Для ЭС выберите вид сети «кабеля наружного электроснабжения» в реквизитах.</p>'
     + '<label class="chk"><input type="checkbox" id="nums"' + (S.set.nums !== false ? ' checked' : '') + '> Номера пикетов (подряд вдоль трассы)</label>'
     + '<label class="chk"><input type="checkbox" id="dims"' + (S.set.dims !== false ? ' checked' : '') + '> Длины отрезков между пикетами</label>'
     + '<label class="chk"><input type="checkbox" id="dimfull"' + (S.set.dimStyle === 'full' ? ' checked' : '') + '> Писать «1к.L=2.73» вместо «2.73»</label>'
@@ -385,18 +528,18 @@ function renderLine() {
     + '<label class="chk"><input type="checkbox" id="bysurv"' + (S.set.bySurvey ? ' checked' : '') + '> Раскрасить трассу по съёмкам (для работы)</label>'
     + '<label class="fld">Формат листа<select id="fmt">' + [['', 'по размеру трассы'], ['A2', 'A2'], ['A1', 'A1'], ['A0', 'A0']].map(v => '<option value="' + v[0] + '"' + ((S.set.fmt || '') === v[0] ? ' selected' : '') + '>' + v[1] + '</option>').join('') + '</select></label>'
     + '<label class="chk"><input type="checkbox" id="marks"' + (S.set.marks ? ' checked' : '') + '> Отметки труб на плане</label>'
-    + '<div class="row"><button class="btn primary" id="dxf">Скачать ИЧ (DXF)</button><button class="btn" id="csvl">Ведомость (CSV)</button></div>'
-    + '<h3>Имена опор</h3><p class="hint">По умолчанию оп.1, оп.2… в порядке номеров точек. Впишите имена из проекта или вставьте столбец из Excel (Ctrl+V).</p>'
+    + '<div class="row"><button class="btn primary" id="dxf">DXF · лист '+m.sheet.page+'</button><button class="btn" id="allSheets"'+(!S.geo?' disabled':'')+'>Комплект ZIP</button><button class="btn" id="printNO"'+(!S.geo?' disabled':'')+'>Печать / PDF</button><button class="btn" id="csvl">Ведомость (CSV)</button></div>'
+    + '<h3>Имена опор</h3><p class="hint">Однозначные номера берутся с плана РД. Исправленные вручную привязаны к координатам. Для возврата к автоматике очистите поле.</p>'
     + '<div class="row"><button class="btn small" id="fill">' + (P.length ? 'Обновить список' : 'Заполнить по съёмке') + '</button><button class="btn small danger" id="pclear"' + (P.length ? '' : ' disabled') + '>Очистить</button></div>'
-    + (P.length ? '<table class="ptab"><thead><tr><th>№</th><th>Пикет</th><th>Имя опоры</th></tr></thead><tbody>' + m.poles.map((p, i) => '<tr><td class="rn">' + (i + 1) + '</td><td class="rn">пк ' + p.pk + '</td><td><input data-t="pole" data-r="' + i + '" value="' + esc(P[i] || '') + '"></td></tr>').join('') + '</tbody></table>' : '') + objForm();
+    + (P.length ? '<table class="ptab"><thead><tr><th>№</th><th>Пикет</th><th>Имя опоры</th></tr></thead><tbody>' + m.poles.map((p, i) => '<tr><td class="rn">' + (i + 1) + '</td><td class="rn">пк ' + p.pk + '</td><td><input data-t="pole" data-r="' + i + '" placeholder="' + esc(p.name) + '" value="' + esc(P[i] || '') + '"></td></tr>').join('') + '</tbody></table>' : '') + objForm();
   $('#app').innerHTML = topBar() + '<div class="work"><aside class="side">' + side + '</aside><main class="desk">' + desk + '</main><aside class="card">' + card + '</aside></div>';
   { const sv = $('#svg'), gn = sv && geoNode(); if (gn) sv.insertBefore(gn, sv.firstChild); }
-  bindTop(); bindCommon();
+  bindTop(); bindCommon(); bindReview(r);
   ['marks', 'dims', 'nums'].forEach(id => { $('#' + id).onchange = e => { S.set[id] = e.target.checked; save(); compute(); render(); }; });
   $('#dimfull').onchange = e => { S.set.dimStyle = e.target.checked ? 'full' : ''; save(); compute(); render(); };
-  $('#rev').onchange = e => { S.set.rev = e.target.checked; save(); compute(); render(); };
+  $('#rev').onchange = e => { S.set.rev = e.target.checked; S.page=0; save(); compute(); render(); };
   $('#bysurv').onchange = e => { S.set.bySurvey = e.target.checked; save(); compute(); render(); };
-  $('#fmt').onchange = e => { S.set.fmt = e.target.value; S.view = null; save(); compute(); render(); };
+  $('#fmt').onchange = e => { S.set.fmt = e.target.value; S.page=0; S.view = null; save(); compute(); render(); };
   bindObj();
   $('#csvl').onclick = () => {
     const q = v => { v = String(v == null ? '' : v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
@@ -404,12 +547,12 @@ function renderLine() {
     download(new TextEncoder().encode('\ufeff' + lines.map(l => l.map(q).join(';')).join('\r\n')), baseName() + ' — ведомость.csv', 'text/csv');
   };
   $('#fill').onclick = fillRows;
-  $('#pclear').onclick = () => { if (!confirmClear()) return; S.proj.poles = []; save(); compute(); render(); };
-  document.querySelectorAll('[data-pole]').forEach(b => b.onclick = () => { const p = m.poles[+b.dataset.pole]; S.tab = 'plan'; render(); S.view = [p.x - 12, -p.y - 8, 24, 16]; applyView(); });
+  $('#pclear').onclick = () => { if (!confirmClear()) return; S.proj.poleNames = {}; S.proj.editNames=false; save(); compute(); render(); };
+  document.querySelectorAll('[data-pole]').forEach(b => b.onclick = () => { focusPoint(m.poles[+b.dataset.pole]); });
   document.querySelectorAll('.ptab input[data-t=pole]').forEach(inp => {
-    inp.oninput = () => { S.proj.poles[+inp.dataset.r] = inp.value.trim(); later(); };
+    inp.oninput = () => { renamePole(m,m.poles[+inp.dataset.r],inp.value.trim()); later(); };
     inp.onpaste = e => { const txt = (e.clipboardData || window.clipboardData).getData('text'); if (!/\n/.test(txt.trim())) return; e.preventDefault();
-      txt.replace(/\r/g, '').replace(/\n$/, '').split('\n').forEach((v, i) => { const r = +inp.dataset.r + i; if (r < m.poles.length) S.proj.poles[r] = v.split('\t')[0].trim(); }); save(); compute(); render(); toast('Вставлено из буфера.'); };
+      txt.replace(/\r/g, '').replace(/\n$/, '').split('\n').forEach((v, i) => { const r = +inp.dataset.r + i; if (r < m.poles.length) renamePole(m,m.poles[r],v.split('\t')[0].trim()); }); save(); compute(); render(); toast('Вставлено из буфера.'); };
   });
   bindView();
   const lb = $('#lkb'); if (lb) lb.onclick = () => { S.link.on = !S.link.on; S.link.a = null; render(); };
@@ -457,7 +600,7 @@ function renderGnb() {
     + '<div class="two">' + gnbField('no', 'ГНБ №', '6') + gnbField('n', 'Труб, шт') + '</div>'
     + '<div class="two">' + gnbField('d', 'Труба d, мм') + gnbField('dskv', 'Скважина Дскв, мм') + '</div>'
     + '<div class="two">' + gnbField('mat', 'Материал') + gnbField('sdr', 'SDR') + '</div>' + gnbField('gost', 'ГОСТ')
-    + gchk('reverse', 'Нумерация с другого конца') + gchk('marks', 'Отметки верха трубы на плане')
+    + gchk('confirmed','Проверены трубы, скважина, бурение и данные штампа') + gchk('reverse', 'Нумерация с другого конца') + gchk('marks', 'Отметки верха трубы на плане')
     + '<details open><summary>Земля у приямков и глубины</summary><p class="hint">Пусто — берётся ближайшая точка ситуации (7…) в 6 м, если труба под ней не мельче приямка; иначе верх трубы + глубина приямка.</p>'
     + '<div class="two">' + gnbField('groundA', 'Земля у т.1', f2(m.pts[0].ground)) + gnbField('groundB', 'Земля у т.' + m.pts.length, f2(m.pts[m.pts.length - 1].ground)) + '</div>'
     + '<div class="two">' + gnbField('pit', 'Глубина в приямке, м') + gnbField('dcorr', 'Поправка к глубине локатора, м', fnum(m.dcorr)) + '</div></details>'
@@ -486,22 +629,22 @@ function renderGnb() {
   bindTop(); bindCommon(); bindProj();
   document.querySelectorAll('[data-g]').forEach(el => {
     const k = el.dataset.g;
-    if (el.type === 'checkbox') el.onchange = () => { S.gnb[k] = el.checked; S.view = null; save(); compute(); render(); };
-    else el.oninput = () => { S.gnb[k] = el.value; later(); };
+    if (el.type === 'checkbox') el.onchange = () => { S.gnb[k] = el.checked; if(k!=='confirmed')S.gnb.confirmed=false; S.view = null; save(); compute(); render(); };
+    else el.oninput = () => { S.gnb[k] = el.value; S.gnb.confirmed=false; later(); };
   });
   const sp = $('#spec'); if (sp) sp.oninput = () => { S.spec.text = sp.value; S.spec.src = S.spec.src || 'вставлено вручную'; later(); };
-  const sa = $('#specapply'); if (sa) sa.onclick = () => { const ch = I.applySpec(r.spec, S.gnb); save(); compute(); render(); toast(ch.length ? 'Из спецификации: ' + ch.join('; ') : 'ИЧ уже совпадает со спецификацией.'); };
-  document.querySelectorAll('[data-chain]').forEach(b => b.onclick = () => { S.gnb.chain = +b.dataset.chain; S.view = null; save(); compute(); render(); });
+  const sa = $('#specapply'); if (sa) sa.onclick = () => { S.gnb.confirmed=false; const ch = I.applySpec(r.spec, S.gnb); save(); compute(); render(); toast(ch.length ? 'Из спецификации: ' + ch.join('; ') : 'ИЧ уже совпадает со спецификацией.'); };
+  document.querySelectorAll('[data-chain]').forEach(b => b.onclick = () => { S.gnb.chain = +b.dataset.chain; S.gnb.confirmed=false; S.view = null; save(); compute(); render(); });
   const nm = () => baseName() + (g.no ? ' — ГНБ ' + g.no : '');
   $('#gcat').onclick = () => { download(I.catalogGnbXlsx(m), nm() + ' — каталог.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); toast('Каталог: ' + m.pts.length + ' точек.'); };
   $('#gprot').onclick = () => { download(I.protocolXlsx(m, g, r.rods), nm() + ' — протокол бурения.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); toast('Протокол: ' + r.rods.length + ' штанг.'); };
   bindView();
 }
 function bindCommon() {
-  document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; S.view = null; render(); });
+  document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; S.focus=null; S.view = null; render(); });
   document.querySelectorAll('[data-net]').forEach(b => b.onclick = () => { S.set.net = b.dataset.net; S.view = null; S.tab = 'plan'; save(); compute(); render(); });
-  const d = $('#dxf'); if (d && !S.geo) { d.textContent = 'ИЧ (DXF) — нужна геоподоснова'; d.classList.remove('primary'); }
-  if (d) d.onclick = () => { if (!S.res) return; if (!S.geo) { toast('Сначала откройте геоподоснову (DXF МГГТ): ИЧ выдаётся только на ней.'); S.pickFor = 'geo'; pick('.dxf'); return; } download(I.toDXF(S.res.D), baseName() + (S.res.kind === 'gnb' && S.gnb.no ? ' — ГНБ ' + S.gnb.no : '') + ' — ИЧ.dxf', 'application/dxf'); toast('ИЧ сохранена: AutoCAD 2000 DXF.'); };
+  const d = $('#dxf'); if(d && S.res?.fit){d.disabled=true;d.textContent='Выдача только по факту';} if (d && !S.geo) { d.textContent = 'ИЧ (DXF) — нужна геоподоснова'; d.classList.remove('primary'); }
+  if (d) d.onclick = () => { clearTimeout(deb);save();compute(); if (!S.res) {render();return;} if (!S.geo) { toast('Сначала откройте геоподоснову (DXF МГГТ): ИЧ выдаётся только на ней.'); S.pickFor = 'geo'; pick('.dxf'); return; } if(S.res.kind==='line'){downloadLine(false);return;} if(!S.res.D.geoN){toast('Геоподоснова не попадает в окно ИЧ. Проверьте систему координат.');return;} if(S.res.fit){toast('Режим «Под проект» только для сравнения. Для выдачи выберите «По факту».');return;} download(I.toDXF(S.res.D), baseName() + (S.res.kind === 'gnb' && S.gnb.no ? ' — ГНБ ' + S.gnb.no : '') + ' — ИЧ.dxf', 'application/dxf'); toast('ИЧ сохранена: AutoCAD 2000 DXF.'); };
 }
 function render() {
   const app = $('#app');
@@ -509,7 +652,7 @@ function render() {
   if (S.res && S.res.kind === 'line') { renderLine(); return; }
   if (S.res && S.res.kind === 'gnb') { renderGnb(); return; }
   const r = S.res, proj = hasProject();
-  const fit = S.set.mode === 'fit' && proj;
+  const fit = !!r?.fit;
   let side = geoBlock() + '<h2>Съёмка</h2><ul class="files"><li class="gen">' + esc(S.file) + '</li><li>точек с кодами: ' + S.parsed.pts.length + (S.parsed.skipped.length ? ', без кода или с буквенным номером: ' + S.parsed.skipped.length : '') + '</li>';
   if (r) side += '<li>колодцев по ходу: ' + r.order.length + ', пролётов: ' + r.route.length + '</li><li>длина трассы: ' + fnum(r.order[r.order.length - 1].st) + ' м</li>';
   side += '</ul>' + netsBlock();
@@ -558,12 +701,13 @@ function checkTable() {
 function topBar() {
   return '<header class="top"><div class="brand"><span class="mark">ИЧ</span><span class="sep"></span><span class="sub">исполнительный чертёж<br>по съёмке</span></div>'
     + '<div class="top-info">' + (S.file ? esc(S.file) : 'съёмка → план, профиль, ведомость и сверка с проектом') + '</div>'
-    + '<div class="top-actions"><button class="btn ghost" id="jobs" title="Список сохранённых проектов ИЧ">Проекты</button><button class="btn" id="open">' + (S.job ? 'Добавить съёмку…' : 'Открыть съёмку…') + '</button><button class="btn' + (S.geo ? ' ghost' : '') + '" id="geotop" title="Геоподоснова МГГТ в DXF — обязательна для ИЧ">' + (S.geo ? 'Геоподоснова ✓' : 'Геоподоснова…') + '</button><button class="btn ghost" id="projtop" title="Рабочая документация: PDF для сверки, DXF — для спецификации">РД (проект)…</button><button class="btn ghost" id="demo">Пример</button><button class="btn ghost" id="help">Справка</button></div></header><p class="copy">' + I.APP.name + ' ' + I.APP.version + '. ' + I.APP.notice + '</p>';
+    + '<div class="top-actions"><button class="btn ghost" id="jobs" title="Список сохранённых проектов ИЧ">Проекты</button><button class="btn" id="open">' + (S.job ? 'Добавить съёмку…' : 'Открыть съёмку…') + '</button><button class="btn' + (S.geo ? ' ghost' : '') + '" id="geotop" title="Геоподоснова МГГТ в DXF — обязательна для ИЧ">' + (S.geo ? 'Геоподоснова ✓' : 'Геоподоснова…') + '</button><button class="btn ghost" id="projtop" title="Рабочая документация: PDF для просмотра, DXF для сопоставления трассы, опор и спецификации">РД (проект)…</button><button class="btn ghost" id="lineDemo">Пример НО</button><button class="btn ghost" id="demo">Пример ТК</button><button class="btn ghost" id="help">Справка</button></div></header><p class="copy">' + I.APP.name + ' ' + I.APP.version + '. ' + I.APP.notice + '</p>';
 }
 // ---------- что нужно для корректной ИЧ: подсказка на старте и в работе ----------
 function reqItems() {
   const kind = S.res ? S.res.kind : null, o = S.obj, g = S.gnb, has = v => v != null && String(v).trim() !== '';
   const it = [
+    { k:'want',ok:!!S.proj.rd,t:'Проект НО / ЭС в DXF',d:'Сверка трассы и опор в тех же координатах. Для контроля высот укажите реальные Z. Данные в метрах.',act:'projtop' },
     { k: 'need', ok: !!S.parsed, t: 'Съёмка с кодами «Абриса»', d: 'DXF с блоками _block2 (атрибуты №, H, TXT) или .are / .pco. Коды: ТК — 476, 478, 47, 99, 4028; НО / ЭС — 491, 65, 4028 с составом труб (_2d110); ГНБ — 4028, глубина локатора в номере («2-1.36»), приямки без глубины.', act: 'open' },
     { k: 'need', ok: !!S.geo, t: 'Геоподоснова МГГТ (DXF)', d: 'Обязательна: её слои ложатся на ИЧ, без неё DXF не выдаётся. DWG сохраните в AutoCAD как DXF.', act: 'geotop' },
     { k: 'want', ok: !!S.pdf, t: 'Проект в PDF', d: 'Для сверки ИЧ с проектом — лист плана или профиля открывается рядом с чертежом.', act: 'projtop' },
@@ -587,7 +731,7 @@ function reqList(compact) {
 }
 function bindReq() { document.querySelectorAll('[data-req]').forEach(b => b.onclick = () => { const a = b.dataset.req; if (a === 'open') { S.pickFor = null; pick('.dxf,.are,.pco'); } else if (a === 'geotop') { S.pickFor = 'geo'; pick('.dxf'); } else { S.pickFor = 'proj'; pick('.pdf,.dxf'); } }); }
 function emptyView() {
-  return '<div class="empty"><div class="startcol">' + jobsList() + '<div class="drop" id="drop"><h1>Перетащите сюда съёмку</h1><p>DXF с блоками точек <b>_block2</b> (из «Абриса» или после расстановки блоков) или полевой файл <b>.are / .pco</b>. Геоподоснову и проект можно перетащить сюда же или открыть кнопками вверху.</p><div class="row"><button class="btn primary" id="open2">Выбрать съёмку…</button><button class="btn" id="demo2">Открыть пример</button></div></div></div>'
+  return '<div class="empty"><div class="startcol">' + jobsList() + '<div class="drop" id="drop"><h1>Перетащите сюда съёмку</h1><p>DXF с блоками точек <b>_block2</b> (из «Абриса» или после расстановки блоков) или полевой файл <b>.are / .pco</b>. Геоподоснову и проект можно перетащить сюда же или открыть кнопками вверху.</p><div class="row"><button class="btn primary" id="open2">Выбрать съёмку…</button><button class="btn" id="demo2">Пример НО · два этапа</button><a class="btn ghost" href="https://github.com/ritafeshchuk-wq/ICH/blob/main/docs/examples.md" target="_blank" rel="noopener noreferrer">Образцы ИЧ ↗</a></div></div></div>'
     + reqList(false) + '</div>';
 }
 
@@ -614,25 +758,62 @@ function bindView() {
   s.addEventListener('pointermove', e => { if (!drag) return; const r = s.getBoundingClientRect(), v = S.view, sc = Math.max(v[2] / r.width, v[3] / r.height); v[0] -= (e.clientX - drag.x) * sc; v[1] -= (e.clientY - drag.y) * sc; drag = { x: e.clientX, y: e.clientY }; applyView(); });
   const up = () => { drag = null; s.classList.remove('grab'); }; s.addEventListener('pointerup', up); s.addEventListener('pointercancel', up);
   const c = () => { const r = s.getBoundingClientRect(); return [r.width / 2, r.height / 2]; };
-  $('#zin').onclick = () => zoomAt(1.5, ...c()); $('#zout').onclick = () => zoomAt(1 / 1.5, ...c()); $('#zfit').onclick = () => fitView(S.tab);
+  $('#zin').onclick = () => zoomAt(1.5, ...c()); $('#zout').onclick = () => zoomAt(1 / 1.5, ...c()); $('#zfit').onclick = () => {if(S.focus){S.focus=null;S.view=null;render();}else fitView(S.tab);};
 }
 
 // ---------- события ----------
-function pick(accept) { const p = $('#picker'); p.accept = accept; p.value = ''; p.click(); }
-$('#picker').onchange = () => { [...$('#picker').files].forEach(openFile); };
+function pick(accept) { const p = $('#picker'); p.multiple=!S.pickFor && !accept.includes('json'); p.accept = accept; p.value = ''; p.click(); }
+$('#picker').onchange = async () => {
+  const purpose=S.pickFor, files=[...$('#picker').files]; S.pickFor=null;
+  if (purpose && files.length>1) { toast('Выберите один файл для этой операции.');return; }
+  for(const file of files)await openFile(file,purpose);
+};
+$('#picker').oncancel=()=>{S.pickFor=null;};
 function bindTop() {
   $('#open').onclick = () => { S.pickFor = null; pick('.dxf,.are,.pco'); };
   $('#geotop').onclick = () => { S.pickFor = 'geo'; pick('.dxf'); };
   $('#projtop').onclick = () => { S.pickFor = 'proj'; pick('.pdf,.dxf'); };
   $('#jobs').onclick = () => { if (!S.job && !S.parsed) { toast('Список проектов — на этом экране слева.'); return; } closeJob(); };
-  $('#demo').onclick = openDemo; $('#help').onclick = showHelp; bindProj(); bindReq(); bindJob();
+  $('#lineDemo').onclick=openLineDemo; $('#demo').onclick = openDemo; $('#help').onclick = showHelp; bindProj(); bindReq(); bindJob();
 }
 function bindEmpty() {
-  $('#open2').onclick = () => pick('.dxf,.are,.pco'); $('#demo2').onclick = openDemo; bindJobs();
+  $('#open2').onclick = () => pick('.dxf,.are,.pco'); $('#demo2').onclick = openLineDemo; bindJobs();
   $('#drop').onclick = e => { if (e.target.id === 'drop' || e.target.tagName === 'H1' || e.target.tagName === 'P') pick('.dxf,.are,.pco'); };
 }
+// Условная трасса. Проект и подоснова проходят обычное чтение DXF.
+const demoDXF = pairs=>[0,'SECTION',2,'ENTITIES',...pairs,0,'ENDSEC',0,'EOF'].join('\n');
+function openLineDemo() {
+  saveJobNow(); S.job=null; resetSession(); if(S.pdf)URL.revokeObjectURL(S.pdf.url);
+  S.pdf=null; S.pendingRD=null; S.demo=true; S.lineDemo={second:false,shift:false};
+  try {localStorage.removeItem('ich.job');}catch(e){}
+  S.file='Пример НО'; S.obj.object='Условный пример НО. Для проверки программы';
+  S.obj.ncab='1'; S.obj.cable='ВБШв 4х16'; S.obj.pipe='ПЭ Ø110';
+  const base=[];
+  for(const yy of [485,486,495,496,506,507])
+    base.push(0,'LINE',8,'Борт',10,953,20,yy,11,1087,21,yy);
+  base.push(0,'TEXT',8,'Надписи',1,'Условный проезд',10,1006,20,490,40,1.8);
+  S.geo={name:'Учебный план.dxf',G:I.readGeo(demoDXF(base))};
+  refreshDemo();
+}
+function refreshDemo() {
+  const {second,shift}=S.lineDemo, y=shift?502:500;
+  const rd=[0,'LINE',8,'НО_проект',10,1000,20,y,30,149,11,1040,21,y,31,149.4];
+  for(const [x,n,h] of [[1000,105,150],[1040,111,150.4]])rd.push(
+    0,'CIRCLE',8,'НО_опоры',10,x,20,y,30,h,40,0.3,
+    0,'TEXT',8,'НО_подписи',10,x,20,y+2,1,'Оп.'+n,40,1.1);
+  S.proj.rd=I.readDesign(I.readGeo(demoDXF(rd)),shift?'НО со сдвигом.dxf':'НО.dxf');
+  S.raw=[];
+  for(let s=0;s<=(second?1:0);s++)for(let i=0;i<3;i++){
+    const j=i+s*2,pole=j===0||j===4;
+    S.raw.push({num:String(i+1),s,sname:'Этап '+(s+1)+'.dxf',
+      x:1000+10*j,y:500,H:(pole?150:149)+j*.1+(i===0 && s ? 0.03 : 0),
+      txt:(pole?'65':'491')+(i?'..':'')+(pole?'':'_1d110')});
+  }
+  S.parsed=I.parsePoints(S.raw); S.tab='plan';S.focus=null;S.view=null;
+  compute();render();
+}
 function openDemo() {
-  saveJobNow(); S.job = null; S.demo = true; try { localStorage.removeItem('ich.job'); } catch (e) { /* без хранилища */ }
+  saveJobNow(); S.job = null; resetSession(); if(S.pdf)URL.revokeObjectURL(S.pdf.url); S.geo=null; S.pdf=null; S.pendingRD=null; S.demo = true; try { localStorage.removeItem('ich.job'); } catch (e) { /* без хранилища */ }
   const raw = I.demo(); S.file = 'Пример (условные данные).dxf'; S.raw = raw; S.parsed = I.parsePoints(raw); S.set.start = 'auto'; S.set.net = null; S.view = null; S.tab = 'plan';
   if (!hasProject() || S.demoProj) { S.proj = JSON.parse(JSON.stringify(I.DEMO_PROJECT)); S.demoProj = true; }
   compute(); render(); toast('Открыт пример с условными данными и проектом к нему.');
@@ -662,7 +843,7 @@ function bindWork() {
   $('#fill').onclick = fillRows;
   $('#pload').onclick = () => pick('.json');
   $('#psave').onclick = () => { const p = { object: S.proj.object || baseName(), wells: S.proj.wells, spans: S.proj.spans }; download(new TextEncoder().encode(JSON.stringify(p, null, 1)), baseName() + ' — проект.json', 'application/json'); };
-  $('#pclear').onclick = () => { if (!confirmClear()) return; S.proj = { object: '', wells: [], spans: [] }; S.set.mode = 'fact'; save(); compute(); render(); };
+  $('#pclear').onclick = () => { if (!confirmClear()) return; S.proj = {...S.proj,...newTables()}; S.set.mode = 'fact'; save(); compute(); render(); };
   document.querySelectorAll('.ptab input').forEach(inp => {
     inp.oninput = () => { S.demoProj = false; setCell(inp.dataset.t, +inp.dataset.r, +inp.dataset.c, inp.value); later(); };
     inp.onpaste = e => {
@@ -679,16 +860,17 @@ let clearArmed = 0; function confirmClear() { if (Date.now() - clearArmed < 4000
 function showHelp() {
   const v = document.createElement('div'); v.className = 'veil';
   v.innerHTML = '<div class="modal wide"><div class="modal-head"><h2>Справка</h2><button class="btn small" id="hx">Закрыть</button></div><div class="modal-body help">'
-    + '<h3>Что делает программа</h3><p>По съёмке строит исполнительный чертёж телефонной канализации: план трассы с колодцами, пролётами и футлярами, профиль с таблицей и ведомость колодцев. Сверяет съёмку с проектом и показывает, что расходится. Всё считается в браузере, файлы никуда не уходят.</p>'
+    + '<h3>Что делает программа</h3><p>Строит ИЧ по фактической съёмке. <a href="https://github.com/ritafeshchuk-wq/ICH/blob/main/docs/examples.md" target="_blank" rel="noopener noreferrer">Образцы чертежей по видам сетей ↗</a>. Сверяет съёмку с проектом и показывает, что расходится. Всё считается в браузере, файлы никуда не уходят.</p>'
+    + '<h3>Сверка НО и ЭС</h3><p>Откройте съёмку, геоподоснову и через «РД (проект)» DXF в тех же координатах, в метрах. Проверьте слои осей и опор. Вкладка «Контроль» показывает отклонения съёмки от проекта и ИЧ от исходных выездов. В плане считается расстояние, по высоте — абсолютная разность для проверки и знаковая для отчёта. Рабочие допуски 60 и 10 см применяются отдельно по каждой величине. Нулевую Z плоского проекта не считаем высотной отметкой. Проверьте, что сравниваете одноимённые поверхности. Вкладка не заменяет проверку МГГТ.</p><p>Без пары — часть проекта ещё не снята или требуется уточнить привязку. Для нового этапа добавляйте съёмку в тот же объект. Старые номера пикетов сохраняются, при смене направления выполняется перенумерация. Комплект ZIP содержит DXF каждого листа, каталог с высотами и CSV сверки.</p>'
     + '<h3>Какие сети</h3><p>Сеть определяется по кодам «Абриса». Сейчас ИЧ строится для <b>телефонной канализации</b> (план, профиль, ведомость колодцев, сверка с проектом) и для <b>кабеля НО / ЭС</b> (план с опорами, трубами и футлярами, ведомость участков). Для <b>закрытого перехода ГНБ</b> — профиль с таблицей, план с длинами, сечения 1-1 и 2-2 с кабелями, штамп, каталог (№, X, Y, H) и протокол бурения. Остальные сети — кабельная канализация, кабельная линия, водопровод, теплосеть, канализация, газопровод, водосток — распознаются и показываются слева; ИЧ для них добавим по образцам. Если в съёмке несколько сетей, выберите нужную слева.</p>'
     + '<h3>Какая нужна съёмка</h3><p>DXF с блоками точек <b>_block2</b> (атрибуты №, H, TXT) или полевой файл .are / .pco. Коды — по «Абрису»:</p>'
     + '<table class="sum"><tr><th>Код</th><th>Доп. код</th><th>Что это</th></tr><tr><td>476</td><td>_kks-2, _kks-3, _2,99x1,60</td><td>обечайка, центр колодца; тип или размер камеры</td></tr><tr><td>47</td><td>_np / _vp</td><td>низ / верх плиты</td></tr><tr><td>99</td><td></td><td>дно колодца</td></tr><tr><td>478</td><td>_1d110, _24d125</td><td>верх трубы; число и диаметр труб</td></tr><tr><td>4028</td><td>_1d325</td><td>верх футляра; участок — футляр, если оба конца 4028</td></tr><tr><td>4028 / 4028..</td><td>номер «2-1.36»</td><td>ГНБ: земля над трубой и глубина локатора до оси; без глубины — верх трубы в приямке</td></tr></table>'
     + '<p>Связи: <b>..</b> — с предыдущей точкой, <b>..N</b> — с точкой N, <b>..,N</b> — с предыдущей и с N. Трубы должны начинаться и заканчиваться у колодцев (ближе 2 м от обечайки).</p>'
-    + '<h3>Проект и подгонка</h3><p>Колодцы проекта сопоставляются со съёмкой по порядку вдоль трассы; направление хода выбирается по лучшему совпадению отметок (или задайте «Начало хода»). В режиме «под проект» значения, отличающиеся не больше допуска, берутся из проекта, остальные — по съёмке. Подгоняются обечайки, дно, горловина, верх трубы на входе и выходе, длины пролётов и футляров. План и промежуточные точки трубы остаются по съёмке.</p>'
+    + '<h3>Телефонная канализация · проект и предварительный просмотр</h3><p>Колодцы проекта сопоставляются со съёмкой по порядку вдоль трассы; направление хода выбирается по лучшему совпадению отметок (или задайте «Начало хода»). В режиме «под проект» значения, отличающиеся не больше допуска, берутся из проекта, остальные — по съёмке. Подгоняются обечайки, дно, горловина, верх трубы на входе и выходе, длины пролётов и футляров. План и промежуточные точки трубы остаются по съёмке. Выгрузка DXF выполняется в режиме «По факту».</p>'
     + '<p>Таблицы проектных значений сохраняются вместе с проектом ИЧ.</p>'
-    + '<h3>Проекты ИЧ и несколько съёмок</h3><p>Когда вы открываете съёмку, создаётся <b>проект ИЧ</b> — он сохраняется в браузере сам вместе с геоподосновой, PDF, таблицами и данными объекта. Кнопка «Проекты» вверху показывает список сохранённых проектов.</p><p>Объект снят не весь — откройте проект позже и нажмите <b>«Добавить съёмку…»</b>: новые точки дополнят ИЧ. Номера в новой съёмке могут повторяться — на ИЧ они сдвигаются на 1000, 2000… Точки разных съёмок ближе 10 см (допуск меняется) считаются одной: трасса продолжается от переснятой точки. Файл с тем же именем заменяет прежнюю съёмку; галочка у съёмки временно выключает её.</p><p>Кнопка «В файл» сохраняет проект файлом .ich.json — про запас и для другого компьютера (геоподоснову и PDF там откройте заново). Браузер может очистить данные сайта, поэтому важные проекты держите и в файле.</p>'
+    + '<h3>Проекты ИЧ и несколько съёмок</h3><p>Когда вы открываете съёмку, создаётся <b>проект ИЧ</b> — он сохраняется в браузере сам вместе с геоподосновой, PDF, таблицами и данными объекта. Кнопка «Проекты» вверху показывает список сохранённых проектов.</p><p>Объект снят не весь — откройте проект позже и нажмите <b>«Добавить съёмку…»</b>: новые точки дополнят ИЧ. Номера в новой съёмке могут повторяться — на ИЧ они сдвигаются на 1000, 2000… Точки разных съёмок ближе 10 см (допуск меняется) считаются одной: трасса продолжается от переснятой точки. Одноимённая съёмка добавляется отдельным этапом, точные повторы пропускаются. Для замены выезда используйте ↻. Галочка временно выключает съёмку.</p><p>Кнопка «В файл» сохраняет проект файлом .ich.json — про запас и для другого компьютера (оси РД сохранятся, геоподоснову и PDF там откройте заново). Браузер может очистить данные сайта, поэтому важные проекты держите и в файле.</p>'
     + '<h3>О программе</h3><p>«' + I.APP.name + '», версия ' + I.APP.version + '. Программа для ЭВМ: исполнительные чертежи по геодезической съёмке.</p><p>Автор и правообладатель: <b>' + I.APP.author + '</b> (псевдоним). © ' + I.APP.year + '. Все права защищены.</p><p class="fine">Отпечаток автора: <code style="word-break:break-all">' + I.APP.authorMark + '</code>. Это контрольная сумма от настоящего имени автора и секретной фразы: по ней имя не узнать, но автор может подтвердить своё авторство, назвав их.</p><p>Программа охраняется авторским правом как программа для ЭВМ (часть четвёртая Гражданского кодекса РФ). Использование, копирование, изменение и распространение программы и её частей допускаются только с разрешения автора. Сведения об авторе и отпечаток автора удалять и изменять запрещено.</p><p class="fine">Бланки, штампы и образцы оформления организаций принадлежат их правообладателям и в состав авторских прав на программу не входят. Сторонних библиотек в программе нет.</p>'
-    + '<h3>Что пока не умеет</h3><p>Ответвления трассы, развёртки колодцев, линию земли и пересечения с коммуникациями (нужна геоподоснова), рамку и штамп, чтение проекта прямо из ИД.</p>'
+    + '<h3>Что пока не умеет</h3><p>Ответвления трассы, развёртки колодцев, линию земли и пересечения с коммуникациями (нужна геоподоснова), рамку и штамп для ТК. Проект в PDF доступен для ручной сверки.</p>'
     + '</div></div>';
   document.body.appendChild(v); v.onclick = e => { if (e.target === v || e.target.id === 'hx') v.remove(); };
 }
@@ -696,7 +878,7 @@ function showHelp() {
 // ---------- перетаскивание файлов ----------
 document.addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drag'); });
 document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drag'); });
-document.addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drag'); [...e.dataTransfer.files].forEach(openFile); });
+document.addEventListener('drop', async e => { e.preventDefault(); document.body.classList.remove('drag'); S.pickFor=null;for(const f of [...e.dataTransfer.files]) await openFile(f); });
 document.addEventListener('keydown', e => {
   if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || !$('#svg')) return;
   const s = $('#svg').getBoundingClientRect();

@@ -68,3 +68,20 @@ svg.draw text{stroke:none}
 .req.ok{position:static;height:auto;min-width:0;padding:0;border-radius:0;background:none;color:inherit;display:flex;place-items:initial;align-items:flex-start}
 .grp{border:1px solid var(--line);border-radius:6px;padding:6px 9px;margin:8px 0}.grp summary{cursor:pointer;font-weight:600;font-size:13px}
 .copy{position:fixed;left:0;right:0;bottom:0;margin:0;padding:2px 10px;font-size:11px;color:var(--muted);background:rgba(255,255,255,.92);border-top:1px solid var(--line);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;z-index:5;pointer-events:none}#app{height:calc(100% - 18px)}
+
+/* Сверка и контроль выпусков */
+.auditbox{padding:10px 12px;border:1px solid #bdcce1;border-left:4px solid #2360ac;border-radius:6px;background:#f3f7fd;font-size:13px}
+.auditbox.bad{background:#fff0eb;border-color:#efb9a2;border-left-color:#b62d12}.auditbox p{margin:5px 0;overflow-wrap:anywhere}
+.layerlist{max-height:160px;overflow:auto;overflow-wrap:anywhere}
+.review{background:white;min-width:0}.review .sheet{min-width:0;width:100%;padding:14px}.review h2{font-size:18px}.review p{font-size:13px}.rvwrap{overflow:auto;max-height:63vh}
+.rvwrap .sum{font-size:12px;white-space:nowrap}.rvwrap thead th{position:sticky;top:0;background:#edf1f7;z-index:2}
+.rvwrap td{font-variant-numeric:tabular-nums}.rvwrap .rv-bad td{background:#fff0eb;color:#a42311}.rvwrap .rv-warn td{background:#fff6e2;color:#854c00}.rvwrap .rv-wait td{color:#395578}
+.jump{background:none;border:none;text-decoration:underline;text-underline-offset:3px;cursor:pointer;padding:1px;color:inherit}
+.legendrd{display:flex;flex-wrap:wrap;gap:12px;padding:6px 12px;background:white;font-size:12px;border-top:1px solid var(--line)}
+.legendrd b{color:#2161cb}.legendrd strong{color:#b4142c}.legendrd span{color:#905200}.legendrd em{color:#8526ab}
+.specTxt{white-space:pre-wrap;overflow-wrap:anywhere}
+.tabs{flex-wrap:wrap;height:auto;gap:3px}.desk .tabs .tab{padding:6px 8px}.review select{font-size:13px;padding:5px;border:1px solid var(--line);border-radius:4px;background:white}
+@media(min-width:1151px) and (max-width:1450px){.work{grid-template-columns:230px minmax(0,1fr) 390px}}
+@media(max-width:1150px){.desk{height:74vh}.work{grid-template-rows:auto auto}.review .sheet{max-width:100%}}
+@media(max-width:720px){.work{display:flex;flex-direction:column}.desk{flex:0 0 74vh}.review{min-height:320px}.card,.side{flex:none}.side{max-height:50vh}.top-actions{gap:4px}}
+svg.draw path{vector-effect:non-scaling-stroke}
