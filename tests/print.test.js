@@ -31,6 +31,8 @@ test('Печать в М1:500 на A2, A1 и A0. Оси, геоподоснов�
     D.text(I.NO_LAYERS.pk,'№ 3 <опора> & линия',1000,502,.4);
     D.text('Текст и таблицы','Ведомость за рамкой',lay.X0,lay.Y0-30,2);
     const html = preview([{D,lay}]);
+    assert.ok(html.split('</head>')[0].includes(I.APP.authorMark));
+    assert.ok(!html.split('<body>')[1].includes(I.APP.authorMark));
     assert.ok(html.includes('size:'+lay.W+'mm '+lay.H+'mm;margin:0'));
     const [x,y,w,h]=html.match(/viewBox="([^"]+)"/)[1].split(' ').map(Number);
     assert.deepEqual([x,y],[lay.X0,-(lay.Y0 + lay.H/2)]);

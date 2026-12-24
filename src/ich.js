@@ -970,6 +970,7 @@ const DEMO_PROJECT = { object: 'Пример (условные данные)', w
   spans: [{ n: 1, d: 110, len: 39.50 }, { n: 1, d: 110, len: 39.40, casing: { D: 325, L: 23.0 } }, { n: 1, d: 110, len: 37.30 }] };
 
 // сведения об авторе: подпись и отпечаток — как в «Абрисе» и других программах автора; удалять и изменять нельзя
-const APP = { name: 'ИЧ', version: '1.2', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a', notice: '© d1sco, 2026. Все права защищены. Отпечаток автора sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
+const APP = { name: 'ИЧ', version: '1.2.1', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
+APP.notice = '© ' + APP.author + ', ' + APP.year + '. Все права защищены. Отпечаток автора ' + APP.authorMark;
 window.ICH = { APP, rnd, zip, xe, unit, cp1251, drawNotes, catalogXlsx, NETS, detectNets, buildLine, drawLine, drawLineTable, decode, readDXF, readARE, parsePoints, build, compare, Dwg, drawPlan, drawProfile, drawWells, toDXF, toSVG, fnum, num, esc, demo, DEMO_PROJECT };
 })();

@@ -55,7 +55,8 @@ function printNO(pages) {
     }).join('\n');
     doc.open();
     doc.write('<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
-      '<meta name="author" content="d1sco"><title>ИЧ — план М1-500</title><style>' + pageRules +
+      '<meta name="author" content="' + I.esc(I.APP.author) + '"><meta name="generator" content="' +
+      I.esc(I.APP.name + ' ' + I.APP.version + '. ' + I.APP.notice) + '"><title>ИЧ — план М1-500</title><style>' + pageRules +
       'html,body{margin:0;padding:0;font:14px Arial,"Liberation Sans",sans-serif;color:#142332}' +
       'svg{display:block;overflow:hidden;stroke-linejoin:round;stroke-linecap:round}' +
       '.geo :is(polyline,polygon,circle){stroke:#767e85}.geo text{fill:#667079}' +

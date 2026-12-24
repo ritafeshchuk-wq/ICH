@@ -79,7 +79,8 @@ function pdfNO(pages) {
     map+=block.length+' beginbfchar\n'+block.map(([id,[u]])=>'<'+hex(id)+'> <'+hex(u)+'>').join('\n')+'\nendbfchar\n';
   }
   object(7,'',map+'endcmap\nCMapName currentdict /CMap defineresource pop\nend end');
-  object(8,'/Producer (ICH '+I.APP.version+' - d1sco)');
+  // Отпечаток относится к программе. Поле автора документа и чертёж не меняем.
+  object(8,'/Producer (ICH '+I.APP.version+' - '+I.APP.author+' - '+I.APP.authorMark+')');
   const start=length;
   put('xref\n0 '+offsets.length+'\n0000000000 65535 f \n');
   for(const off of offsets.slice(1))put(String(off).padStart(10,'0')+' 00000 n \n');

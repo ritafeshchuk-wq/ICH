@@ -2,11 +2,18 @@
 // Выполняем именно сборку GitHub Pages. Эмулируем только DOM, файлы и хранение проекта.
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const assert=require('node:assert/strict'),{test}=require('node:test');
-function app(){
+function app(clipboard){
   const nodes=new Map();
   function element(){
-    return {classList:{add(){},remove(){}},style:{},firstChild:{},dataset:{},setAttribute(){},addEventListener(){},insertBefore(){},focus(){},
-      getBoundingClientRect:()=>({width:800,height:480})};
+    const listeners=new Map();
+    return {classList:{add(){},remove(){}},style:{},firstChild:{},dataset:{},setAttribute(k,v){this[k]=v;},insertBefore(){},focus(){},
+      addEventListener(type,fn){if(!listeners.has(type))listeners.set(type,[]);listeners.get(type).push(fn);},
+      setPointerCapture(){},
+      pointer(type,pointerId,clientX,clientY,extra={}){
+        const event={type,pointerId,clientX,clientY,button:0,pointerType:'touch',target:this,currentTarget:this,...extra};
+        for(const fn of listeners.get(type)||[])fn(event);
+      },
+      getBoundingClientRect:()=>({left:14,top:190,width:402,height:480})};
   }
   for(const id of ['app','toast','picker'])nodes.set(id,element());
   const root=nodes.get('app');
@@ -19,7 +26,7 @@ function app(){
     querySelectorAll:()=>[],addEventListener(){},createElementNS:element,createElement:element};
   const store=new Map(),files=new Map(),local=new Map();
   const window={addEventListener(){}};
-  const ctx=vm.createContext({window,document,crypto:require('node:crypto').webcrypto,atob,URL,Blob,TextDecoder,TextEncoder,Uint8Array,DataView,
+  const ctx=vm.createContext({window,document,navigator:{clipboard},crypto:require('node:crypto').webcrypto,atob,URL,Blob,TextDecoder,TextEncoder,Uint8Array,DataView,
     clearTimeout(){},setTimeout(){},console,
     localStorage:{setItem:(k,v)=>local.set(k,v),getItem:k=>local.get(k),removeItem:k=>local.delete(k)}});
   const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
@@ -33,6 +40,149 @@ function app(){
     all:async()=>structuredClone([...store.values()]),fput:async(k,f)=>files.set(k,f),fget:async k=>files.get(k)});
   return {window,api:window.api,S:window.api.S,I:window.ICH,root,nodes,document};
 }
+test('Отпечаток d1sco. Нижняя строка, копирование и ручное выделение без доступа к буферу',async()=>{
+  const mark='sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a';
+  let copied,selected=false;
+  const clipboard={writeText:async text=>{copied=text;}};
+  const {I,api,root,nodes}=app(clipboard);
+  assert.equal(I.APP.authorMark,mark);
+  assert.ok(I.APP.notice.includes(mark));
+  assert.ok(fs.readFileSync(path.join(__dirname,'../index.html'),'utf8').includes('name="author-fingerprint" content="'+mark+'"'));
+  assert.ok(root.html.includes(mark));
+  api.openLineDemo();
+  assert.ok(root.html.includes(mark));
+  const dialog=nodes.get('authorInfo');
+  dialog.showModal=()=>{dialog.open=true;};
+  dialog.close=()=>{dialog.open=false;};
+  nodes.get('authorMark').onclick();
+  assert.ok(dialog.open);
+  await nodes.get('copyMark').onclick();
+  assert.equal(copied,mark);
+  delete clipboard.writeText;
+  nodes.get('authorValue').select=()=>{selected=true;};
+  await nodes.get('copyMark').onclick();
+  assert.ok(selected);
+  nodes.get('closeMark').onclick();
+  assert.equal(dialog.open,false);
+});
+test('ИЧ. Два пальца меняют масштаб у середины жеста, один продолжает сдвиг',()=>{
+  const {api,S,nodes}=app();
+  api.openLineDemo();
+  const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-8, a+' ≠ '+b);
+  for(const tab of ['table','sheet','plan']){
+    S.tab=tab; S.view=null; api.render();
+    const svg=nodes.get('svg'), initial=svg.viewBox;
+    const world=(x,y)=>{
+      const [vx,vy,w,h]=S.view, r=svg.getBoundingClientRect(), k=Math.max(w/r.width,h/r.height);
+      return [vx+w/2+(x-r.left-r.width/2)*k,vy+h/2+(y-r.top-r.height/2)*k];
+    };
+    const w=S.view[2], [x,y]=world(165,360);
+    svg.pointer('pointerdown',7,115,360);
+    svg.pointer('pointerdown',9,215,360);
+    svg.pointer('pointermove',7,95,380);
+    svg.pointer('pointermove',9,295,380);
+    near(S.view[2],w/2);
+    near(world(195,380)[0],x); near(world(195,380)[1],y);
+    svg.pointer('pointermove',7,115,360);
+    svg.pointer('pointermove',9,215,360);
+    assert.equal(svg.viewBox,initial);
+    svg.pointer('pointerup',7,115,360);
+    svg.pointer('pointermove',9,230,375);
+    near(world(180,375)[0],x); near(world(180,375)[1],y);
+    svg.pointer('pointercancel',9,230,375);
+    const stopped=svg.viewBox;
+    svg.pointer('pointermove',9,330,475);
+    assert.equal(svg.viewBox,stopped);
+    nodes.get('zfit').onclick();
+    assert.equal(svg.viewBox,initial);
+  }
+});
+test('Мышь. Масштаб под курсором, обе кнопки сдвига, двойной щелчок и кнопки масштаба на всех чертежах',()=>{
+  const no=app(), tk=app(), gnb=app();
+  no.api.openLineDemo(); tk.api.openDemo();
+  gnb.api.addSurvey('ГНБ.dxf',['1','2-1.05','3'].map((num,i)=>({
+    x:1000+120*i,y:500,num,H:99,txt:(i?'4028..':'4028')+'_1d110'
+  })));
+  assert.equal(gnb.S.res?.kind,'gnb',gnb.S.err);
+  const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-8, a+' ≠ '+b);
+  for(const [t,tabs] of [[no,['plan','sheet','table']], [cableJob(),['plan','sheet','table']],
+    [tk,['plan','profile','table']], [gnb,['all','plan','profile','stamp']]]){
+    const {S,api,nodes}=t;
+    for(const tab of tabs){
+      S.tab=tab; S.view=null; api.render();
+      assert.equal(S.tab,tab);
+      const svg=nodes.get('svg'), initial=svg.viewBox, w=S.view[2];
+      svg.getBoundingClientRect=()=>({left:260,top:130,width:1120,height:800});
+      const mouse=(type,x,y,extra)=>svg.pointer(type,1,x,y,{pointerType:'mouse',...extra});
+      const world=(x,y)=>{
+        const [vx,vy,w,h]=S.view, k=Math.max(w/1120,h/800);
+        return [vx+w/2+(x-820)*k,vy+h/2+(y-530)*k];
+      };
+      const [x,y]=world(480,260);
+      let blocked=false;
+      mouse('wheel',480,260,{deltaY:-120,preventDefault(){blocked=true;}});
+      assert.ok(blocked);
+      near(S.view[2],w/1.25);
+      near(world(480,260)[0],x); near(world(480,260)[1],y);
+      mouse('wheel',480,260,{deltaY:120,preventDefault(){}});
+      assert.equal(svg.viewBox,initial);
+      for(const button of [0,1]){
+        mouse('pointerdown',480,260,{button});
+        mouse('pointermove',550,310);
+        mouse('pointerup',550,310,{button});
+        mouse('pointermove',560,320);
+        near(world(550,310)[0],x); near(world(550,310)[1],y);
+        nodes.get('zfit').onclick();
+      }
+      mouse('dblclick',480,260);
+      near(S.view[2],w/2);
+      near(world(480,260)[0],x); near(world(480,260)[1],y);
+      nodes.get('zfit').onclick();
+      nodes.get('zin').onclick();
+      near(S.view[2],w/1.5);
+      nodes.get('zout').onclick();
+      assert.equal(svg.viewBox,initial);
+    }
+  }
+});
+test('Связи НО. После жеста двумя пальцами точку выбирает только отдельное касание',()=>{
+  const {api,S,nodes}=app();
+  api.openLineDemo();
+  const p=S.res.m.points[0];
+  S.view=[p.x-10,-p.y-10,20,20];
+  nodes.get('lkb').onclick();
+  const svg=nodes.get('svg');
+  svg.pointer('pointerdown',1,135,430);
+  svg.pointer('pointerdown',2,215,430);
+  svg.pointer('pointermove',1,85,430);
+  svg.pointer('pointerup',2,215,430);
+  svg.pointer('pointerup',1,85,430);
+  assert.equal(S.link.a,null);
+  svg.pointer('pointerdown',3,215,430);
+  svg.pointer('lostpointercapture',3,215,430);
+  svg.pointer('pointerup',3,215,430);
+  assert.equal(S.link.a,null);
+  svg.pointer('pointerdown',4,215,430);
+  svg.pointer('pointerup',4,215,430);
+  assert.equal(S.link.a,p.x.toFixed(3)+','+p.y.toFixed(3));
+});
+test('Связи НО. Только щелчок левой кнопкой выбирает точку',()=>{
+  const {api,S,nodes}=app();
+  api.openLineDemo();
+  const p=S.res.m.points[0];
+  S.view=[p.x-10,-p.y-10,20,20];
+  nodes.get('lkb').onclick();
+  const svg=nodes.get('svg');
+  const mouse=(type,x,button=0)=>svg.pointer(type,1,x,430,{pointerType:'mouse',button});
+  for(const button of [2,1]){
+    mouse('pointerdown',215,button); mouse('pointerup',215,button);
+    assert.equal(S.link.a,null);
+  }
+  mouse('pointerdown',215); mouse('pointermove',265); mouse('pointermove',215); mouse('pointerup',215);
+  assert.equal(S.link.a,null);
+  mouse('pointerdown',215); mouse('pointerup',215);
+  assert.equal(S.link.a,p.x.toFixed(3)+','+p.y.toFixed(3));
+});
 test('Пример НО. Дополнение 20 до 40 м, возврат и сдвиг проекта. Выгрузка и контроль',()=>{
   const {window:w,api:a,S,I,root,nodes}=app();
   nodes.get('lineDemo').onclick();
@@ -137,7 +287,10 @@ function cableJob(length=40) {
 const submit=(pdf,more={})=>({pdf,date:'2027-01-19',scope:'ПК 1–5',kgs:'КГС 1',conclusion:'ТЗ 2',
   profile:'na',reason:'Условия теста',method:'package',checked:true,approved:true,...more});
 test('Сдача ЭС не меняет настройки. В новом ZIP только ИЧ с каталогом и ведомостью',()=>{
-  const {I,S,root}=cableJob();
+  const {I,S,root,api,window:w}=cableJob();
+  api.exportJob();
+  assert.ok(JSON.parse(new TextDecoder().decode(w.saved.bytes)).notice.includes(I.APP.authorMark));
+  assert.ok(Buffer.from(I.toDXF(S.res.D)).includes(I.APP.authorMark));
   assert.match(root.html,/Сдача МГГТ/);
   const run=I.prepareSubmission(S);
   assert.equal(run.errors.join(' '),'');
@@ -154,6 +307,8 @@ test('Сдача ЭС не меняет настройки. В новом ZIP т
   assert.equal(buf.subarray(30,30+buf.readUInt16LE(26)).toString(),'ИЧ_ЭС.pdf');
   assert.ok(buf.subarray(30+buf.readUInt16LE(26),30+buf.readUInt16LE(26)+pdf.length).equals(Buffer.from(pdf)));
   const text=Buffer.from(pdf).toString('latin1');
+  assert.ok(text.includes('/Producer (ICH '+I.APP.version+' - '+I.APP.author+' - '+I.APP.authorMark+')'));
+  assert.equal(text.split(I.APP.authorMark).length,2);
   assert.equal(text.match(/\/Type \/Page\b/g).length,3);assert.match(text,/\/FontFile2/);assert.match(text,/\/ToUnicode/);
 });
 test('Версия по дате, отдельный каталог, протокол ГНБ и внешние PDF',()=>{

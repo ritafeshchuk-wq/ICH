@@ -514,8 +514,8 @@ function renderLine() {
   const ltabs = [['plan', 'План'],['review','Контроль'+(status.need?' !':'')], ['sheet', 'Лист'], ['table', 'Ведомость']].concat(S.pdf ? [['pdf', 'Проект']] : []);
   if (!ltabs.some(t => t[0] === S.tab)) S.tab = 'plan';
   let desk = '<div class="tabs">' + ltabs.map(t => '<button class="tab' + (S.tab === t[0] ? ' on' : '') + '" data-tab="' + t[0] + '">' + t[1] + '</button>').join('')
-    + '<div class="zoombar">' + (S.tab === 'plan' ? '<button class="btn small' + (S.link.on ? ' primary' : '') + '" id="lkb" title="Добавить или убрать отрезок трассы: щёлкните две точки">Связи</button>' : '') + '<button class="btn small" id="zout">−</button><button class="btn small" id="zin">+</button><button class="btn small" id="zfit">Целиком</button></div></div>'
-    + (S.tab==='review'?I.reviewTable(r,S.filter):S.tab === 'pdf' ? pdfDesk() : '<div class="desk-scroll" id="vp"><svg id="svg" class="draw" xmlns="http://www.w3.org/2000/svg"><g fill="none">' + I.toSVG({ e: r.D.e.slice(r.D.geoN || 0) }) + '</g>' + (S.tab==='plan'&&!S.proj.hideRD?I.reviewSVG(r.check,S.focus?[S.focus.x-20,S.focus.y-20,S.focus.x+20,S.focus.y+20]:m.sheet.win):'') + (S.tab==='plan'&&S.focus?'<circle cx="'+S.focus.x+'" cy="'+(-S.focus.y)+'" r="1.45" fill="none" stroke="#009c81" style="stroke-width:3"/>':'') + linkLayer(m) + '</svg></div><p class="desk-hint">' + (S.link.on && S.tab === 'plan' ? '<b>Правка связей:</b> щёлкните одну точку, потом другую — отрезок между ними появится, а если он уже есть — исчезнет. Сдвиг и приближение работают как обычно.' : 'колёсико — приближение · тащить — сдвиг · двойной щелчок — ближе · 0 — целиком') + '</p>');
+    + zoomBar(S.tab === 'plan' ? '<button class="btn small' + (S.link.on ? ' primary' : '') + '" id="lkb" title="Добавить или убрать отрезок трассы: щёлкните две точки">Связи</button>' : '') + '</div>'
+    + (S.tab==='review'?I.reviewTable(r,S.filter):S.tab === 'pdf' ? pdfDesk() : '<div class="desk-scroll" id="vp"><svg id="svg" class="draw" xmlns="http://www.w3.org/2000/svg"><g fill="none">' + I.toSVG({ e: r.D.e.slice(r.D.geoN || 0) }) + '</g>' + (S.tab==='plan'&&!S.proj.hideRD?I.reviewSVG(r.check,S.focus?[S.focus.x-20,S.focus.y-20,S.focus.x+20,S.focus.y+20]:m.sheet.win):'') + (S.tab==='plan'&&S.focus?'<circle cx="'+S.focus.x+'" cy="'+(-S.focus.y)+'" r="1.45" fill="none" stroke="#009c81" style="stroke-width:3"/>':'') + linkLayer(m) + '</svg></div><p class="desk-hint">' + (S.link.on && S.tab === 'plan' ? '<b>Правка связей:</b> щёлкните одну точку, потом другую — отрезок между ними появится, а если он уже есть — исчезнет. Сдвиг и приближение работают как обычно.' : viewHint) + '</p>');
   const P = S.proj.editNames ? m.poles.map(p=>S.proj.poleNames[PKEY(p)]||'') : [];
   const pageSelect=r.sheets.length>1?'<label class="fld">Лист для просмотра<select id="sheetChoice">'+r.sheets.map((l,i)=>'<option value="'+i+'"'+(i===S.page?' selected':'')+'>'+l.page+' из '+l.count+' · '+l.fmt+'</option>').join('')+'</select></label>':'';
   const material=S.spec.text ? '<details class="grp"><summary>Спецификация · '+esc(S.spec.src)+'</summary><p class="fine specTxt">'+esc(S.spec.text)+'</p><button class="btn small" id="useSpec">Заполнить пустые поля по спецификации</button></details>' : '';
@@ -560,22 +560,21 @@ function renderLine() {
     inp.onpaste = e => { const txt = (e.clipboardData || window.clipboardData).getData('text'); if (!/\n/.test(txt.trim())) return; e.preventDefault();
       txt.replace(/\r/g, '').replace(/\n$/, '').split('\n').forEach((v, i) => { const r = +inp.dataset.r + i; if (r < m.poles.length) renamePole(m,m.poles[r],v.split('\t')[0].trim()); }); save(); compute(); render(); toast('Вставлено из буфера.'); };
   });
-  bindView();
+  bindView(S.link.on && S.tab === 'plan' ? e => selectLinkPoint(m, e) : null);
   const lb = $('#lkb'); if (lb) lb.onclick = () => { S.link.on = !S.link.on; S.link.a = null; render(); };
   const lr = $('#lkreset'); if (lr) lr.onclick = () => { if (!twice('lk', 'Нажмите «Сбросить» ещё раз: все ручные связи будут убраны, трасса вернётся к кодам съёмки.')) return; S.proj.links = { add: [], cut: [] }; save(); compute(); render(); };
-  const sv = $('#svg'); if (sv && S.link.on && S.tab === 'plan') {   // щелчок без сдвига — выбор точки
-    let d0 = null; sv.addEventListener('pointerdown', e => { d0 = [e.clientX, e.clientY]; });
-    sv.addEventListener('pointerup', e => {
-      if (!d0 || Math.hypot(e.clientX - d0[0], e.clientY - d0[1]) > 5) return;
-      const r = sv.getBoundingClientRect(), v = S.view, sc = Math.max(v[2] / r.width, v[3] / r.height), wx = v[0] + v[2] / 2 + (e.clientX - r.left - r.width / 2) * sc, wy = -(v[1] + v[3] / 2 + (e.clientY - r.top - r.height / 2) * sc);
-      let best = null, bd = 16 * sc; m.points.forEach(p => { const d = Math.hypot(p.x - wx, p.y - wy); if (d < bd) { bd = d; best = p; } });
-      if (!best) { if (S.link.a) { S.link.a = null; render(); } return; }
-      const k = PKEY(best);
-      if (!S.link.a) { S.link.a = k; render(); return; }
-      if (S.link.a === k) { S.link.a = null; render(); return; }
-      toggleLink(m, S.link.a, k); S.link.a = null; save(); compute(); render();
-    });
-  }
+}
+function selectLinkPoint(m, e) {
+  const r = e.currentTarget.getBoundingClientRect(), v = S.view, sc = Math.max(v[2] / r.width, v[3] / r.height);
+  const wx = v[0] + v[2] / 2 + (e.clientX - r.left - r.width / 2) * sc;
+  const wy = -(v[1] + v[3] / 2 + (e.clientY - r.top - r.height / 2) * sc);
+  let best = null, bd = 16 * sc;
+  m.points.forEach(p => { const d = Math.hypot(p.x - wx, p.y - wy); if (d < bd) { bd = d; best = p; } });
+  if (!best) { if (S.link.a) { S.link.a = null; render(); } return; }
+  const k = PKEY(best);
+  if (!S.link.a) { S.link.a = k; render(); return; }
+  if (S.link.a === k) { S.link.a = null; render(); return; }
+  toggleLink(m, S.link.a, k); S.link.a = null; save(); compute(); render();
 }
 // ---------- ГНБ ----------
 function gnbField(id, lab, ph, wide) {
@@ -598,8 +597,8 @@ function renderGnb() {
   const tabs = [['all', 'Лист'], ['plan', 'План'], ['profile', 'Профиль'], ['stamp', 'Штамп']].concat(S.pdf ? [['pdf', 'Проект']] : []);
   if (!tabs.some(t => t[0] === S.tab)) S.tab = 'all';
   const desk = '<div class="tabs">' + tabs.map(t => '<button class="tab' + (S.tab === t[0] ? ' on' : '') + '" data-tab="' + t[0] + '">' + t[1] + '</button>').join('')
-    + '<div class="zoombar"><button class="btn small" id="zout">−</button><button class="btn small" id="zin">+</button><button class="btn small" id="zfit">Целиком</button></div></div>'
-    + (S.tab === 'pdf' ? pdfDesk() : '<div class="desk-scroll" id="vp"><svg id="svg" class="draw" xmlns="http://www.w3.org/2000/svg"><g fill="none" stroke-width="1" vector-effect="non-scaling-stroke">' + I.toSVG(r.D) + '</g></svg></div><p class="desk-hint">колёсико — приближение · тащить — сдвиг · двойной щелчок — ближе · 0 — целиком</p>');
+    + zoomBar() + '</div>'
+    + (S.tab === 'pdf' ? pdfDesk() : '<div class="desk-scroll" id="vp"><svg id="svg" class="draw" xmlns="http://www.w3.org/2000/svg"><g fill="none" stroke-width="1" vector-effect="non-scaling-stroke">' + I.toSVG(r.D) + '</g></svg></div><p class="desk-hint">' + viewHint + '</p>');
   const dists = m.pts.map(p => 'т.' + p.k + ' — ' + fnum(p.st, 1)).join(', ');
   const card = '<div class="card-head"><h2>Закрытый переход</h2></div>'
     + '<div class="row"><button class="btn primary" id="dxf">Скачать ИЧ (DXF)</button><button class="btn" id="gcat">Каталог (Excel)</button><button class="btn" id="gprot">Протокол бурения</button></div>'
@@ -676,10 +675,10 @@ function render() {
   const tabs = [['plan', 'План'], ['profile', 'Профиль'], ['table', 'Ведомость'], ['check', 'Сверка с проектом']].filter(t => t[0] !== 'profile' || S.set.profile).concat(S.pdf ? [['pdf', 'Проект']] : []);
   if (!tabs.some(t => t[0] === S.tab)) S.tab = 'plan';
   let desk = '<div class="tabs">' + tabs.map(t => '<button class="tab' + (S.tab === t[0] ? ' on' : '') + '" data-tab="' + t[0] + '">' + t[1] + (t[0] === 'check' && r && r.rows ? ' <span class="cnt">' + r.rows.filter(x => x.kind === 'diff' || x.kind === 'bad').length + '</span>' : '') + '</button>').join('')
-    + (S.tab !== 'check' && S.tab !== 'pdf' ? '<div class="zoombar"><button class="btn small" id="zout" title="Отдалить (−)">−</button><button class="btn small" id="zin" title="Приблизить (+)">+</button><button class="btn small" id="zfit" title="Показать целиком (0)">Целиком</button></div>' : '') + '</div>';
+    + zoomBar() + '</div>';
   if (S.tab === 'pdf') desk += pdfDesk();
   else if (S.tab === 'check') desk += '<div class="desk-scroll"><div class="sheet pad">' + checkTable() + '</div></div>';
-  else desk += '<div class="desk-scroll" id="vp">' + (r ? '<svg id="svg" class="draw" xmlns="http://www.w3.org/2000/svg"><g fill="none" stroke-width="1" vector-effect="non-scaling-stroke">' + I.toSVG(r.D) + '</g></svg>' : '<p class="fine pad">Нечего показать.</p>') + '</div><p class="desk-hint">колёсико — приближение · тащить — сдвиг · двойной щелчок — ближе · 0 — целиком</p>';
+  else desk += '<div class="desk-scroll" id="vp">' + (r ? '<svg id="svg" class="draw" xmlns="http://www.w3.org/2000/svg"><g fill="none" stroke-width="1" vector-effect="non-scaling-stroke">' + I.toSVG(r.D) + '</g></svg>' : '<p class="fine pad">Нечего показать.</p>') + '</div><p class="desk-hint">' + viewHint + '</p>';
 
   const startOpts = '<option value="auto">автоматически' + (proj ? ' (по проекту)' : '') + '</option>' + (r ? r.ends.map(n => '<option value="' + n + '"' + (String(S.set.start) === String(n) ? ' selected' : '') + '>от колодца т.' + n + '</option>').join('') : '');
   let card = '<div class="card-head"><h2>Построение</h2></div>'
@@ -704,10 +703,39 @@ function checkTable() {
   return '<p class="fine">Режим: ' + esc(r.mode) + '. ' + summary(r.rows) + '</p><table class="sum ctab"><thead><tr><th>Элемент</th><th>Параметр</th><th class="num">Проект</th><th class="num">Съёмка</th><th class="num">Разница, м</th><th class="num">На ИЧ</th><th>Примечание</th></tr></thead><tbody>'
     + r.rows.map(x => '<tr class="k-' + x.kind + '"><td>' + esc(x.el) + '</td><td>' + esc(x.par) + '</td><td class="num">' + esc(x.pv) + '</td><td class="num">' + esc(x.fv) + '</td><td class="num">' + esc(x.d) + '</td><td class="num"><b>' + esc(x.used) + '</b></td><td>' + esc(x.note) + '</td></tr>').join('') + '</tbody></table>';
 }
+function authorFooter() {
+  const a = I.APP;
+  return '<footer class="copy"><span>' + a.name + ' ' + a.version + ' · © ' + a.author + ', ' + a.year
+    + '<span class="rights">. Все права защищены.</span></span>'
+    + '<button id="authorMark" aria-haspopup="dialog" aria-controls="authorInfo">Отпечаток автора'
+    + '<code>' + a.authorMark + '</code></button></footer>'
+    + '<dialog id="authorInfo" aria-labelledby="authorTitle"><h2 id="authorTitle">Отпечаток автора</h2>'
+    + '<p>ИЧ ' + a.version + ' · © ' + a.author + ', ' + a.year + '. Все права защищены.</p>'
+    + '<p>Отпечаток SHA-256 относится к автору программы. Для подписания чертежей нужна отдельная электронная подпись.</p>'
+    + '<textarea id="authorValue" aria-label="Отпечаток SHA-256" rows="3" readonly spellcheck="false">' + a.authorMark + '</textarea>'
+    + '<div class="row"><button id="copyMark" class="btn primary">Скопировать</button>'
+    + '<button id="closeMark" class="btn">Закрыть</button></div><div role="status" id="markStatus"></div></dialog>';
+}
+function bindAuthorMark() {
+  const dialog = $('#authorInfo'), status = $('#markStatus');
+  $('#authorMark').onclick = () => { status.textContent = ''; dialog.showModal(); };
+  $('#closeMark').onclick = () => dialog.close();
+  $('#copyMark').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(I.APP.authorMark);
+      status.textContent = 'Отпечаток скопирован.';
+    } catch {
+      const field = $('#authorValue');
+      field.focus(); field.select();
+      status.textContent = 'Выделенный отпечаток можно скопировать вручную.';
+    }
+  };
+}
 function topBar() {
   return '<header class="top"><div class="brand"><span class="mark">ИЧ</span><span class="sep"></span><span class="sub">исполнительный чертёж<br>по съёмке</span></div>'
     + '<div class="top-info">' + (S.file ? esc(S.file) : 'съёмка → план, профиль, ведомость и сверка с проектом') + '</div>'
-    + '<div class="top-actions"><button class="btn ghost" id="jobs" title="Список сохранённых проектов ИЧ">Проекты</button><button class="btn" id="open">' + (S.job ? 'Добавить съёмку…' : 'Открыть съёмку…') + '</button><button class="btn' + (S.geo ? ' ghost' : '') + '" id="geotop" title="Геоподоснова МГГТ в DXF — обязательна для ИЧ">' + (S.geo ? 'Геоподоснова ✓' : 'Геоподоснова…') + '</button><button class="btn ghost" id="projtop" title="Рабочая документация: PDF для просмотра, DXF для сопоставления трассы, опор и спецификации">РД (проект)…</button><button class="btn ghost" id="lineDemo">Пример НО</button><button class="btn ghost" id="demo">Пример ТК</button><button class="btn ghost" id="help">Справка</button></div></header><p class="copy">' + I.APP.name + ' ' + I.APP.version + '. ' + I.APP.notice + '</p>';
+    + '<div class="top-actions"><button class="btn ghost" id="jobs" title="Список сохранённых проектов ИЧ">Проекты</button><button class="btn" id="open">' + (S.job ? 'Добавить съёмку…' : 'Открыть съёмку…') + '</button><button class="btn' + (S.geo ? ' ghost' : '') + '" id="geotop" title="Геоподоснова МГГТ в DXF — обязательна для ИЧ">' + (S.geo ? 'Геоподоснова ✓' : 'Геоподоснова…') + '</button><button class="btn ghost" id="projtop" title="Рабочая документация: PDF для просмотра, DXF для сопоставления трассы, опор и спецификации">РД (проект)…</button><button class="btn ghost" id="lineDemo">Пример НО</button><button class="btn ghost" id="demo">Пример ТК</button><button class="btn ghost" id="help">Справка</button></div></header>'
+    + authorFooter();
 }
 // ---------- что нужно для корректной ИЧ: подсказка на старте и в работе ----------
 function reqItems() {
@@ -742,29 +770,85 @@ function emptyView() {
 }
 
 // ---------- просмотр: масштаб и сдвиг ----------
+const viewHint = window.matchMedia?.('(pointer: coarse)').matches
+  ? 'Два пальца — масштаб · один палец — сдвиг'
+  : 'Колёсико — масштаб · тянуть левой кнопкой или зажатым колёсиком — сдвиг · двойной щелчок — ближе · 0 — целиком';
+function zoomBar(extra = '') {
+  if (!S.res || ['review', 'check', 'pdf'].includes(S.tab)) return '';
+  return '<div class="zoombar">' + extra
+    + '<button class="btn small" id="zout" title="Отдалить (−)">−</button>'
+    + '<button class="btn small" id="zin" title="Приблизить (+)">+</button>'
+    + '<button class="btn small" id="zfit" title="Показать целиком (0)">Целиком</button></div>';
+}
 function fitView(name) {
   const b = S.res && (S.res.D.box[name] || S.res.D.box.all); if (!b) return;
   const pad = Math.max(b[2] - b[0], b[3] - b[1]) * 0.04 + 2;
   S.view = [b[0] - pad, -b[3] - pad, b[2] - b[0] + 2 * pad, b[3] - b[1] + 2 * pad]; applyView();
 }
 function applyView() { const s = $('#svg'); if (s && S.view) s.setAttribute('viewBox', S.view.map(v => v.toFixed(3)).join(' ')); }
-function zoomAt(f, cx, cy) {
-  const s = $('#svg'); if (!s || !S.view) return; const r = s.getBoundingClientRect(), v = S.view;
-  const sc = Math.max(v[2] / r.width, v[3] / r.height), ox = v[0] + (v[2] - r.width * sc) / 2, oy = v[1] + (v[3] - r.height * sc) / 2;
-  const wx = ox + cx * sc, wy = oy + cy * sc;
-  S.view = [wx - (wx - v[0]) / f, wy - (wy - v[1]) / f, v[2] / f, v[3] / f]; applyView();
+// Точка чертежа под исходным центром жеста остаётся под пальцами и при сдвиге.
+function zoomAt(f, from, to = from) {
+  const s = $('#svg'), v = S.view;
+  if (!s || !v || !(f > 0) || !Number.isFinite(f)) return;
+  const r = s.getBoundingClientRect(), w = v[2] / f, h = v[3] / f;
+  if (!r.width || !r.height || Math.min(w, h) < 0.001 || !Number.isFinite(w + h)) return;
+  const sc = Math.max(v[2] / r.width, v[3] / r.height);
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const dx = from ? (from.clientX - cx) - (to.clientX - cx) / f : 0;
+  const dy = from ? (from.clientY - cy) - (to.clientY - cy) / f : 0;
+  S.view = [v[0] + (v[2] - w) / 2 + dx * sc, v[1] + (v[3] - h) / 2 + dy * sc, w, h];
+  applyView();
 }
-function bindView() {
+function bindView(onTap) {
   const s = $('#svg'); if (!s) return;
   if (!S.view) fitView(S.tab); else applyView();
-  s.addEventListener('wheel', e => { e.preventDefault(); const r = s.getBoundingClientRect(); zoomAt(e.deltaY < 0 ? 1.25 : 0.8, e.clientX - r.left, e.clientY - r.top); }, { passive: false });
-  s.addEventListener('dblclick', e => { const r = s.getBoundingClientRect(); zoomAt(2, e.clientX - r.left, e.clientY - r.top); });
-  let drag = null;
-  s.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY }; s.setPointerCapture(e.pointerId); s.classList.add('grab'); });
-  s.addEventListener('pointermove', e => { if (!drag) return; const r = s.getBoundingClientRect(), v = S.view, sc = Math.max(v[2] / r.width, v[3] / r.height); v[0] -= (e.clientX - drag.x) * sc; v[1] -= (e.clientY - drag.y) * sc; drag = { x: e.clientX, y: e.clientY }; applyView(); });
-  const up = () => { drag = null; s.classList.remove('grab'); }; s.addEventListener('pointerup', up); s.addEventListener('pointercancel', up);
-  const c = () => { const r = s.getBoundingClientRect(); return [r.width / 2, r.height / 2]; };
-  $('#zin').onclick = () => zoomAt(1.5, ...c()); $('#zout').onclick = () => zoomAt(1 / 1.5, ...c()); $('#zfit').onclick = () => {if(S.focus){S.focus=null;S.view=null;render();}else fitView(S.tab);};
+  let tap = null;
+  s.addEventListener('wheel', e => {
+    if (!e.deltaY) return;
+    e.preventDefault();
+    tap = null;
+    zoomAt(e.deltaY < 0 ? 1.25 : 0.8, e);
+  }, { passive: false });
+  // Зажатое колёсико перемещает чертёж без автопрокрутки браузера.
+  s.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
+  s.addEventListener('dblclick', e => zoomAt(2, e));
+  // Перехватываем системный жест Safari только внутри чертежа.
+  for (const type of ['gesturestart', 'gesturechange']) s.addEventListener(type, e => e.preventDefault(), { passive: false });
+  const pointers = new Map();
+  const distance = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  function gesture() {
+    const [a, b] = pointers.values();
+    if (!b) return a;
+    return { clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2,
+      span: Math.max(8, distance(a, b)) };
+  }
+  s.addEventListener('pointerdown', e => {
+    if (e.button !== 0 && e.button !== 1) return;
+    pointers.set(e.pointerId, e);
+    tap = onTap && pointers.size === 1 && e.button === 0 ? e : null;
+    s.setPointerCapture(e.pointerId);
+    s.classList.add('grab');
+  });
+  s.addEventListener('pointermove', e => {
+    if (!pointers.has(e.pointerId)) return;
+    if (tap && distance(tap, e) > 5) tap = null;
+    const from = gesture();
+    pointers.set(e.pointerId, e);
+    if (pointers.size > 2) return;
+    const to = gesture();
+    zoomAt(pointers.size === 2 ? to.span / from.span : 1, from, to);
+  });
+  function finish(e) {
+    if (e.type === 'lostpointercapture' && e.target !== s) return;
+    if (!pointers.delete(e.pointerId)) return;
+    if (!pointers.size) s.classList.remove('grab');
+    const choose = e.type === 'pointerup' && tap && distance(tap, e) <= 5;
+    tap = null;
+    if (choose) onTap(e);
+  }
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) s.addEventListener(type, finish);
+  $('#zin').onclick = () => zoomAt(1.5); $('#zout').onclick = () => zoomAt(1 / 1.5);
+  $('#zfit').onclick = () => {if(S.focus){S.focus=null;S.view=null;render();}else fitView(S.tab);};
 }
 
 // ---------- события ----------
@@ -776,6 +860,7 @@ $('#picker').onchange = async () => {
 };
 $('#picker').oncancel=()=>{S.pickFor=null;};
 function bindTop() {
+  bindAuthorMark();
   $('#open').onclick = () => { S.pickFor = null; pick('.dxf,.are,.pco'); };
   $('#geotop').onclick = () => { S.pickFor = 'geo'; pick('.dxf'); };
   $('#projtop').onclick = () => { S.pickFor = 'proj'; pick('.pdf,.dxf'); };
@@ -886,9 +971,8 @@ document.addEventListener('dragover', e => { e.preventDefault(); document.body.c
 document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drag'); });
 document.addEventListener('drop', async e => { e.preventDefault(); document.body.classList.remove('drag'); if($('#submission'))return; S.pickFor=null;for(const f of [...e.dataTransfer.files]) await openFile(f); });
 document.addEventListener('keydown', e => {
-  if ($('#submission') || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || !$('#svg')) return;
-  const s = $('#svg').getBoundingClientRect();
-  if (e.key === '+' || e.key === '=') zoomAt(1.5, s.width / 2, s.height / 2); else if (e.key === '-') zoomAt(1 / 1.5, s.width / 2, s.height / 2); else if (e.key === '0') fitView(S.tab);
+  if ($('#submission') || $('#authorInfo')?.open || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || !$('#svg')) return;
+  if (e.key === '+' || e.key === '=') zoomAt(1.5); else if (e.key === '-') zoomAt(1 / 1.5); else if (e.key === '0') fitView(S.tab);
 });
 render();
 refreshJobs().then(() => { let id = null; try { id = localStorage.getItem('ich.job'); } catch (e) { /* без хранилища */ } if (id && S.jobs.some(j => j.id === id)) openJob(id); else render(); });
