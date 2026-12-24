@@ -85,3 +85,32 @@ svg.draw text{stroke:none}
 @media(max-width:1150px){.desk{height:74vh}.work{grid-template-rows:auto auto}.review .sheet{max-width:100%}}
 @media(max-width:720px){.work{display:flex;flex-direction:column}.desk{flex:0 0 74vh}.review{min-height:320px}.card,.side{flex:none}.side{max-height:50vh}.top-actions{gap:4px}}
 svg.draw path{vector-effect:non-scaling-stroke}
+
+.btn.issue-launch{width:100%;margin-top:10px;padding:11px;background:#125c59;border-color:#125c59;color:white;font-weight:600}
+.btn.issue-launch:hover:not(:disabled){background:#0b4a47}
+#submission{width:min(980px,96vw);max-width:96vw;max-height:92vh;max-height:92dvh;border:0;border-radius:12px;padding:0;color:var(--ink);box-shadow:0 12px 55px #14263340;overscroll-behavior:contain}
+#submission::backdrop{background:#15253288}
+#submission header{display:flex;align-items:center;justify-content:space-between;padding:15px 22px;background:#193847;color:white;position:sticky;top:0;z-index:2}
+#submission header h2{font-size:21px}
+#submission header p{margin:2px 0 0;color:#d9eef2}
+#submission header button{color:var(--ink)}
+.issue-grid{display:grid;grid-template-columns:1fr 1fr}
+#submission section{padding:18px 22px;min-width:0;overflow-wrap:anywhere}
+#submission h3{margin:18px 0 10px;font-size:17px;color:#153e50}
+#submission h3:first-child{margin-top:0}
+#submission .fld{display:block;margin:10px 0;color:#394b56;font-weight:500;font-size:13px}
+#submission input:not([type=checkbox]),#submission select{display:block;border:1px solid #bfccd2;border-radius:5px;width:100%;margin-top:4px;padding:7px;background:white;color:var(--ink);font:14px var(--body)}
+#submission .chk{display:flex;align-items:flex-start;gap:8px;margin:12px 0;font-size:13px;cursor:pointer}
+#submission .chk input{flex:none;margin-top:3px;accent-color:#125c59}
+#submission .stop,#submission .attention,#submission .pass{border-radius:6px;padding:10px 13px;margin:8px 0;font-size:13px}
+#submission .stop{background:#fcece9;color:#872f23}
+#submission .pass{background:var(--ok-bg);color:var(--ok)}
+#submission .attention{background:var(--warn-bg);color:#77470b}
+#submission ul{padding-left:17px;margin:6px 0}#submission li+li{margin-top:5px}
+#submission .fine{font-size:13px;color:#485c6a}
+#submission .issue-grid section:first-child{background:#f6f9fa}
+#submission .issue-history{border-top:1px solid var(--line)}
+#submission .issue-log{display:grid;grid-template-columns:1fr 1fr 1.5fr;gap:10px}
+#submission summary{cursor:pointer;padding:7px 0}
+#submission [hidden]{display:none}
+@media(max-width:710px){.issue-grid,#submission .issue-log{grid-template-columns:1fr}#submission section,#submission header{padding:14px}#submission input:not([type=checkbox]),#submission select{font-size:16px}}

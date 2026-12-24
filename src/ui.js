@@ -3,7 +3,7 @@
 'use strict';
 const I = window.ICH, $ = s => document.querySelector(s), esc = I.esc, fnum = I.fnum, num = I.num;
 const KEY = 'ich.v1';
-const newSettings = () => ({ mode:'fact', tol:10, profile:true, start:'auto', marks:false, dims:true, nums:true, join:10 });
+const newSettings = () => ({ mode:'fact', tol:10, profile:true, start:'auto', marks:true, dims:true, nums:true, join:10 });
 const newObj = () => ({ org:'', kind:'кабеля наружного освещения', object:'', ks:'', contract:'', cableL:'', author:'', device:'', z:true });
 const newTables = () => ({ object:'', wells:[], spans:[] });
 const S = {file:null,raw:null,parsed:null,res:null,err:null,tab:'plan',view:null,set:newSettings(),obj:newObj(),proj:newTables(),page:0,filter:'all'};
@@ -528,13 +528,19 @@ function renderLine() {
     + '<label class="chk"><input type="checkbox" id="bysurv"' + (S.set.bySurvey ? ' checked' : '') + '> Раскрасить трассу по съёмкам (для работы)</label>'
     + '<label class="fld">Формат листа<select id="fmt">' + [['', 'по размеру трассы'], ['A2', 'A2'], ['A1', 'A1'], ['A0', 'A0']].map(v => '<option value="' + v[0] + '"' + ((S.set.fmt || '') === v[0] ? ' selected' : '') + '>' + v[1] + '</option>').join('') + '</select></label>'
     + '<label class="chk"><input type="checkbox" id="marks"' + (S.set.marks ? ' checked' : '') + '> Отметки труб на плане</label>'
-    + '<div class="row"><button class="btn primary" id="dxf">DXF · лист '+m.sheet.page+'</button><button class="btn" id="allSheets"'+(!S.geo?' disabled':'')+'>Комплект ZIP</button><button class="btn" id="printNO"'+(!S.geo?' disabled':'')+'>Печать / PDF</button><button class="btn" id="csvl">Ведомость (CSV)</button></div>'
+    + '<div class="row"><button class="btn primary" id="dxf">DXF · лист '+m.sheet.page+'</button><button class="btn" id="allSheets"'+(!S.geo?' disabled':'')+'>Рабочий ZIP</button><button class="btn" id="printNO"'+(!S.geo?' disabled':'')+'>Печать / PDF</button><button class="btn" id="csvl">Ведомость (CSV)</button></div>'
+    + '<button class="btn issue-launch" id="issueLaunch">Сдача МГГТ · PDF и ZIP</button>'
     + '<h3>Имена опор</h3><p class="hint">Однозначные номера берутся с плана РД. Исправленные вручную привязаны к координатам. Для возврата к автоматике очистите поле.</p>'
     + '<div class="row"><button class="btn small" id="fill">' + (P.length ? 'Обновить список' : 'Заполнить по съёмке') + '</button><button class="btn small danger" id="pclear"' + (P.length ? '' : ' disabled') + '>Очистить</button></div>'
     + (P.length ? '<table class="ptab"><thead><tr><th>№</th><th>Пикет</th><th>Имя опоры</th></tr></thead><tbody>' + m.poles.map((p, i) => '<tr><td class="rn">' + (i + 1) + '</td><td class="rn">пк ' + p.pk + '</td><td><input data-t="pole" data-r="' + i + '" placeholder="' + esc(p.name) + '" value="' + esc(P[i] || '') + '"></td></tr>').join('') + '</tbody></table>' : '') + objForm();
   $('#app').innerHTML = topBar() + '<div class="work"><aside class="side">' + side + '</aside><main class="desk">' + desk + '</main><aside class="card">' + card + '</aside></div>';
   { const sv = $('#svg'), gn = sv && geoNode(); if (gn) sv.insertBefore(gn, sv.firstChild); }
   bindTop(); bindCommon(); bindReview(r);
+  $('#issueLaunch').onclick=()=>{
+    clearTimeout(deb);save();compute();
+    try { I.submissionDialog(S,{save,download,base:baseName()}); }
+    catch(e){toast(e.message);}
+  };
   ['marks', 'dims', 'nums'].forEach(id => { $('#' + id).onchange = e => { S.set[id] = e.target.checked; save(); compute(); render(); }; });
   $('#dimfull').onchange = e => { S.set.dimStyle = e.target.checked ? 'full' : ''; save(); compute(); render(); };
   $('#rev').onchange = e => { S.set.rev = e.target.checked; S.page=0; save(); compute(); render(); };
@@ -861,7 +867,7 @@ function showHelp() {
   const v = document.createElement('div'); v.className = 'veil';
   v.innerHTML = '<div class="modal wide"><div class="modal-head"><h2>Справка</h2><button class="btn small" id="hx">Закрыть</button></div><div class="modal-body help">'
     + '<h3>Что делает программа</h3><p>Строит ИЧ по фактической съёмке. <a href="https://github.com/ritafeshchuk-wq/ICH/blob/main/docs/examples.md" target="_blank" rel="noopener noreferrer">Образцы чертежей по видам сетей ↗</a>. Сверяет съёмку с проектом и показывает, что расходится. Всё считается в браузере, файлы никуда не уходят.</p>'
-    + '<h3>Сверка НО и ЭС</h3><p>Откройте съёмку, геоподоснову и через «РД (проект)» DXF в тех же координатах, в метрах. Проверьте слои осей и опор. Вкладка «Контроль» показывает отклонения съёмки от проекта и ИЧ от исходных выездов. В плане считается расстояние, по высоте — абсолютная разность для проверки и знаковая для отчёта. Рабочие допуски 60 и 10 см применяются отдельно по каждой величине. Нулевую Z плоского проекта не считаем высотной отметкой. Проверьте, что сравниваете одноимённые поверхности. Вкладка не заменяет проверку МГГТ.</p><p>Без пары — часть проекта ещё не снята или требуется уточнить привязку. Для нового этапа добавляйте съёмку в тот же объект. Старые номера пикетов сохраняются, при смене направления выполняется перенумерация. Комплект ZIP содержит DXF каждого листа, каталог с высотами и CSV сверки.</p>'
+    + '<h3>Сверка НО и ЭС</h3><p>Откройте съёмку, геоподоснову и через «РД (проект)» DXF в тех же координатах, в метрах. Проверьте слои осей и опор. Вкладка «Контроль» показывает отклонения съёмки от проекта и ИЧ от исходных выездов. В плане считается расстояние, по высоте — абсолютная разность для проверки и знаковая для отчёта. Рабочие допуски 60 и 10 см применяются отдельно по каждой величине. Нулевую Z плоского проекта не считаем высотной отметкой. Проверьте, что сравниваете одноимённые поверхности. Вкладка не заменяет проверку МГГТ.</p><p>Без пары — часть проекта ещё не снята или требуется уточнить привязку. Для нового этапа добавляйте съёмку в тот же объект. Старые номера пикетов сохраняются, при смене направления выполняется перенумерация. Рабочий ZIP содержит DXF каждого листа, каталог с высотами и CSV сверки.</p><h3>Сдача МГГТ</h3><p>Кнопка «Сдача МГГТ · PDF и ZIP» проверяет все листы и создаёт векторный PDF с каталогом и ведомостью. Перед сборкой архива укажите дату подачи, границы участка и документы. ЭП проверяйте отдельно. Отправки на портал нет.</p>'
     + '<h3>Какие сети</h3><p>Сеть определяется по кодам «Абриса». Сейчас ИЧ строится для <b>телефонной канализации</b> (план, профиль, ведомость колодцев, сверка с проектом) и для <b>кабеля НО / ЭС</b> (план с опорами, трубами и футлярами, ведомость участков). Для <b>закрытого перехода ГНБ</b> — профиль с таблицей, план с длинами, сечения 1-1 и 2-2 с кабелями, штамп, каталог (№, X, Y, H) и протокол бурения. Остальные сети — кабельная канализация, кабельная линия, водопровод, теплосеть, канализация, газопровод, водосток — распознаются и показываются слева; ИЧ для них добавим по образцам. Если в съёмке несколько сетей, выберите нужную слева.</p>'
     + '<h3>Какая нужна съёмка</h3><p>DXF с блоками точек <b>_block2</b> (атрибуты №, H, TXT) или полевой файл .are / .pco. Коды — по «Абрису»:</p>'
     + '<table class="sum"><tr><th>Код</th><th>Доп. код</th><th>Что это</th></tr><tr><td>476</td><td>_kks-2, _kks-3, _2,99x1,60</td><td>обечайка, центр колодца; тип или размер камеры</td></tr><tr><td>47</td><td>_np / _vp</td><td>низ / верх плиты</td></tr><tr><td>99</td><td></td><td>дно колодца</td></tr><tr><td>478</td><td>_1d110, _24d125</td><td>верх трубы; число и диаметр труб</td></tr><tr><td>4028</td><td>_1d325</td><td>верх футляра; участок — футляр, если оба конца 4028</td></tr><tr><td>4028 / 4028..</td><td>номер «2-1.36»</td><td>ГНБ: земля над трубой и глубина локатора до оси; без глубины — верх трубы в приямке</td></tr></table>'
@@ -878,9 +884,9 @@ function showHelp() {
 // ---------- перетаскивание файлов ----------
 document.addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drag'); });
 document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drag'); });
-document.addEventListener('drop', async e => { e.preventDefault(); document.body.classList.remove('drag'); S.pickFor=null;for(const f of [...e.dataTransfer.files]) await openFile(f); });
+document.addEventListener('drop', async e => { e.preventDefault(); document.body.classList.remove('drag'); if($('#submission'))return; S.pickFor=null;for(const f of [...e.dataTransfer.files]) await openFile(f); });
 document.addEventListener('keydown', e => {
-  if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || !$('#svg')) return;
+  if ($('#submission') || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || !$('#svg')) return;
   const s = $('#svg').getBoundingClientRect();
   if (e.key === '+' || e.key === '=') zoomAt(1.5, s.width / 2, s.height / 2); else if (e.key === '-') zoomAt(1 / 1.5, s.width / 2, s.height / 2); else if (e.key === '0') fitView(S.tab);
 });

@@ -82,6 +82,7 @@ function drawNO(D, m, opt) {
     for (const r of [isPole ? 0.85 : 0.5, 1.2, 1.9, 2.7]) { for (const a of [45, 135, 315, 225, 90, 270, 0, 180]) { const dx = Math.cos(a * Math.PI / 180), dy = Math.sin(a * Math.PI / 180), al = dx > 0.3 ? 0 : dx < -0.3 ? 2 : 1, x = p.x + r * dx, y = p.y + r * dy, b = tbox(s, x, y, h, al); if (!PL.hit(b)) { best = [x, y, al, b, r]; break; } } if (best) break; }
     if (!best) { issue('Не помещается номер пикета', id(p)); return; }
     PL.add(best[3]); D.text(LAY.pk, s, best[0], best[1], h, 0, best[2], 6);
+    D.e[D.e.length-1].pk=id(p);
     if (best[4] > 1.0) D.line(LAY.pk, p.x, p.y, best[2] === 0 ? best[3][0] : best[2] === 2 ? best[3][2] : best[0], best[1] - (best[1] > p.y ? 0.28 : -0.28), 6);
   });
   // длины отрезков: вдоль линии, если помещается; иначе — на полке с выноской
@@ -119,9 +120,24 @@ function drawNO(D, m, opt) {
   if (opt.marks) pts.forEach(p => {
     if (p.code === m.net.pole) return;
     if (!Number.isFinite(p.H)) { issue('Нет высотной отметки, пикеты', id(p)); return; }
-    const s = fnum(p.H), b = tbox(s, p.x + 0.3, p.y - 0.5, 0.35, 0);
-    if (!PL.hit(b)) { PL.add(b); D.text(LAY.otm, s, p.x + 0.3, p.y - 0.5, 0.35, 0, 0, 3); }
-    else issue('Не помещается отметка, пикеты', id(p));
+    const s=fnum(p.H), h=0.6;
+    for(const r of [0.85,1.45,2.1,3,4.2,5.6]) {
+      for(const [dx,dy] of [[1,-1],[-1,-1],[1,1],[-1,1],[0,-1],[0,1],[1,0],[-1,0]]) {
+        const x=p.x+dx*r, y=p.y+dy*r, al=dx===0?1:dx>0?0:2;
+        const b=tbox(s,x,y,h,al);
+        if(PL.hit(b))continue;
+        PL.add(b);
+        D.text(LAY.otm,s,x,y,h,0,al,3);
+        D.e[D.e.length-1].pk=id(p);
+        if(r>1) {
+          const line=b[1]-0.08;
+          D.line(LAY.otm,p.x,p.y,x,dy>0?line:b[3],3);
+          if(dy>0)D.line(LAY.otm,b[0],line,b[2],line,3);
+        }
+        return;
+      }
+    }
+    issue('Не помещается отметка, пикеты',id(p));
   });
   issues.forEach((items, title) => warn(D, title + ' (' + items.length + ') — ' + items.slice(0, 12).join(', ') + (items.length > 12 ? '…' : '.')));
 }
@@ -264,7 +280,7 @@ function drawSheetNO(D, m, o, S) {
   const rect = (x1, y1, x2, y2, c, l) => D.poly(l || L, [[X(x1), Y(y1)], [X(x2), Y(y1)], [X(x2), Y(y2)], [X(x1), Y(y2)]], c == null ? 7 : c, true);
   const tx = (s, x, y, h, al, c, l) => { if (s != null && String(s) !== '') D.text(l || T, String(s), X(x), Y(y), h * K, 0, al == null ? 1 : al, c == null ? 7 : c); };
   const nk = countOf(o.ncab), Ltr = m.edges.reduce((t, e) => t + e.len, 0), multi = S.count > 1;
-  const page = multi ? S.page : o.sheet || 1, total = multi ? S.count : o.sheets || 1;
+  const page = o.releaseCount ? S.page : multi ? S.page : o.sheet || 1, total = o.releaseCount || (multi ? S.count : o.sheets || 1);
   rect(0, 0, W, H, 8); rect(20, 5, W - 5, H - 5);
   const w = S.wmm; rect(w[0], w[1], w[2], w[3]);
   tx('План М1:500' + (multi ? '    Лист ' + page + ' из ' + total : ''), (w[0] + w[2]) / 2, H - 9, 4);
