@@ -2,8 +2,8 @@
 (function () {
 'use strict';
 const I = window.ICH, fmt = I.fnum;
-const roles = { top: 'верх', bottom: 'низ', axis: 'ось' };
-const patterns = { codes:'Из допкодов, иначе по концам', ends: 'Концы — верх, внутри — низ', top: 'Везде верх', bottom: 'Везде низ', axis: 'Везде ось' };
+const roles = { top: 'верх', bottom: 'низ', invert: 'лоток', axis: 'ось' };
+const patterns = { codes:'Из допкодов, иначе по концам', ends: 'Концы — верх, внутри — низ', top: 'Везде верх', bottom: 'Везде низ', axis: 'Везде ось', invert:'Везде лоток' };
 const session = p => p.ses ?? p.s ?? 0;
 const pointId = p => p.n0 ?? p.n;
 
@@ -54,6 +54,7 @@ function buildPipe(run, options = {}, geo = null) {
   if (cfg.conflict && !cfg.confirmed) warn.push('В кодах разный состав труб. Уточните характеристики участка.');
   if (run.length < 2) errors.push('Для профиля нужны минимум две связанные точки. Проверьте продолжение 4028..');
   if (!Object.hasOwn(patterns,cfg.pattern)) errors.push('Выберите схему отметок.');
+  const wall=value(cfg.wall), validWall=wall>0 && wall*2<mm;
   const terrain=cfg.terrainGnb?I.terrainFor(geo,run,cfg):null;
   if(terrain?.warning)warn.push(terrain.warning);
   const pts = run.map((p,i) => {
@@ -66,7 +67,9 @@ function buildPipe(run, options = {}, geo = null) {
     if (!Number.isFinite(h)) errors.push('Проверьте H в т. ' + p.n + '.');
     if (!Object.hasOwn(roles,role)) errors.push('Уточните тип H в т. ' + p.n + '.');
     if (ground == null && String(edit.ground ?? '').trim()) errors.push('Проверьте землю в т. ' + p.n + '.');
-    const top = Number.isFinite(h) && d>0 ? h + (role==='bottom' ? d : role==='axis' ? d/2 : 0) : null;
+    if(role==='invert' && !validWall)errors.push('Точка '+p.n+' — лоток. Нужна толщина стенки больше нуля и меньше половины наружного диаметра.');
+    const top = Number.isFinite(h) && d>0 && Object.hasOwn(roles,role) && (role!=='invert'||validWall)
+      ? h + (role==='invert'? (mm-wall)/1000 : role==='bottom' ? d : role==='axis' ? d/2 : 0) : null;
     const bottom = top == null ? null : top-d;
     const depth = ground==null || top==null ? null : ground-top;
     if (depth < -1e-8) warn.push('Точка ' + p.n + ' выше земли. Проверьте отметки.');
@@ -80,10 +83,10 @@ function buildPipe(run, options = {}, geo = null) {
   const segs=[];
   pts.forEach((p,i) => {
     if (i) {
-      const a=pts[i-1], L=Math.hypot(p.x-a.x,p.y-a.y), dh=p.top-a.top;
+      const a=pts[i-1], L=Math.hypot(p.x-a.x,p.y-a.y), dh=p.top==null||a.top==null?null:p.top-a.top;
       if (!(L>0)) errors.push('Совпадают координаты т. '+a.n+' и '+p.n+'.');
-      const len=Math.hypot(L,dh);
-      segs.push({a,b:p,L,len,slope:L>0 ? dh/L : null}); Lplan+=L; Lprof+=len;
+      const len=dh==null?null:Math.hypot(L,dh);
+      segs.push({a,b:p,L,len,slope:L>0 && dh!=null ? dh/L : null}); Lplan+=L; Lprof=len==null||Lprof==null?null:Lprof+len;
     }
     p.st=Lplan;
   });
@@ -97,7 +100,7 @@ function buildPipe(run, options = {}, geo = null) {
     if(auto.some(p=>p.autoGround.anchors.some(a=>a.byText)))warn.push('Есть отметки по месту подписи без знака пикета. Проверьте их положение.');
     if(terrain.conflicts)warn.push('Исключено неоднозначных пикетов подосновы — '+terrain.conflicts+'.');
   }
-  const mark = [terrain?'ГНБ':'',clean(cfg.label)||'Труба', count+' × Ø'+mm+' мм', clean(cfg.material)].filter(Boolean).join('  ');
+  const mark = [terrain?'ГНБ':'',clean(cfg.label)||'Труба', count+' × Ø'+mm+' мм', clean(cfg.material),pts.some(p=>p.role==='invert') && validWall?'стенка '+wall+' мм':''].filter(Boolean).join('  ');
   const model={kind:'pipe',cfg,pts,mark,segs,Lplan,Lprof,errors,warn,missing,terrain,
     draft: !cfg.confirmed || missing>0 || errors.length>0 || pts.some(p => p.depth < -1e-8)};
   if(terrain)model.bore=I.calculateBore(model);

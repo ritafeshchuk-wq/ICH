@@ -40,6 +40,7 @@ function buildGnb(P, g) {
   let ch = chains[ci].map(p => Object.assign({}, p));
   const missing = ch.filter(p => !Number.isFinite(p.H));
   if (missing.length) throw new Error('В переходе нет отметки H у точек ' + missing.map(p => p.n).join(', ') + '. Для профиля нужны измеренные отметки.');
+  if(ch.some(p=>p.heightRole==='invert'))throw Error('Для ГНБ по локатору нужны H земли и глубина до оси, в приямках — верх трубы. Лоток нельзя принять за верх.');
   const templatePending = g.confirmed !== true || ['n','d','dskv','rod','pilot'].some(k => !(num(g[k]) > 0)) ||
     ['mat','sdr','reamer'].some(k => !String(g[k] || '').trim());
   if (templatePending) warn.push('Параметры шаблона ГНБ не подтверждены. Проверьте трубы, скважину, оборудование, данные бурения и штамп.');
@@ -429,11 +430,8 @@ function protocolXlsx(m, g, rods) {
   return book(sheets, styles);
 }
 
-// ГНБ из съёмки трубы. Восстановить оборудование, фактические проходы и
-// показания локатора по профилю нельзя. Для расчёта отдельная форма.
-function terrainWorkbook(m,withProtocol=true){
-  if(!m.terrain || m.errors.length)throw Error('Проверьте параметры трубы.');
-  if(withProtocol && m.bore.message)throw Error(m.bore.message);
+// Общий шаблон отчётов Excel.
+function reportWorkbook(rowHeight=0){
   const fonts=[['162E41',10,false],['FFFFFF',14,true],['FFFFFF',10,true],['125C59',10,true],['934311',10,true]];
   const fills=['17334A','126662','E5F4F1','FFF1E0','EFF4F8','FFFFFF'];
   const styles='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'+
@@ -445,7 +443,7 @@ function terrainWorkbook(m,withProtocol=true){
     '<cellXfs count="13">'+[[0,0],[1,2],[2,3],[3,4],[4,5],[0,6],[0,7],[0,6,164],[0,7,164],[0,6,165],[0,7,165],[3,4,164],[4,5,164]].map(([font,fill,fmt=0],i)=>
       '<xf numFmtId="'+fmt+'" fontId="'+font+'" fillId="'+fill+'" borderId="0" xfId="0" applyFont="1" applyFill="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="'+([1,3,4].includes(i)?'left':'center')+'" vertical="center" wrapText="1"/></xf>').join('')+
     '</cellXfs><cellStyles count="1"><cellStyle name="Обычный" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
-  const sheets=[], P=m.pts, r=m.bore, col=i=>String.fromCharCode(65+i);
+  const sheets=[], col=i=>String.fromCharCode(65+i);
   function sheet(name,title,info,notice,widths,headers,rows,decimals,emphasis=[],slope=-1){
     const merges=[];let xml='';
     for(const [i,s] of [title,info,notice].entries()){
@@ -459,13 +457,22 @@ function terrainWorkbook(m,withProtocol=true){
         const far=name==='Опорные пикеты' && j===5 && v>15;
         const style=far?12:emphasis.includes(j)?11:(j===slope?9:decimals.includes(j)?7:5)+i%2;
         return cellX(col(j)+(i+5),numeric?rnd(v,j===slope?2:name==='Опорные пикеты' && j===6?8:3):v,style,numeric);
-      }),name==='Опорные пикеты'?32:24);
+      }),rowHeight|| (name==='Опорные пикеты'?32:24));
     });
     const data=sheetXml(widths,xml,merges,'',rows.length<=28?1:0)
       .replace('<cols>','<sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane xSplit="1" ySplit="4" topLeftCell="B5" activePane="bottomRight" state="frozen"/></sheetView></sheetViews><cols>')
       .replace('orientation="portrait"','orientation="landscape"');
     sheets.push([name,data]);
   }
+  return {sheet,finish:()=>book(sheets,styles)};
+}
+
+// ГНБ из съёмки трубы. Восстановить оборудование, фактические проходы и
+// показания локатора по профилю нельзя. Для расчёта отдельная форма.
+function terrainWorkbook(m,withProtocol=true){
+  if(!m.terrain || m.errors.length)throw Error('Проверьте параметры трубы.');
+  if(withProtocol && m.bore.message)throw Error(m.bore.message);
+  const P=m.pts,r=m.bore,{sheet,finish}=reportWorkbook();
   const route='Точки '+P[0].n+' → '+P.at(-1).n+'   /   '+m.mark+'   /   В плане '+fnum(m.Lplan,3)+' м   /   По профилю '+fnum(m.Lprof,3)+' м';
   const notice=(m.draft?'Предварительно. ':'')+'Глубины рассчитаны по профилю. Сверьте с полевыми отметками и журналом бурения.';
   if(withProtocol)sheet('Протокол','ГНБ  /  Расчётный протокол по профилю',route,
@@ -489,8 +496,8 @@ function terrainWorkbook(m,withProtocol=true){
     'Интерполяция внутри треугольника. Сумма произведений отметок на веса даёт высоту земли. X — север, Y — восток.',
     'Веса показаны с округлением. Проверьте дальние пикеты и смещённые подписи. При ручной правке в расчёт идёт введённая высота.',
     [10,19,17,17,14,15,12,38,21],['Точка','Пикет','X, м','Y, м','Отметка, м','До точки, м','Вес','Слой подосновы','Применение'],refs,[2,3,4,5,6]);
-  return book(sheets,styles);
+  return finish();
 }
 
-Object.assign(I, { terrainWorkbook, GNB_DEFAULT, gnbChains, buildGnb, drillRods, drawGnb, catalogGnbXlsx, protocolXlsx, parseCover, parseCross, parseCables, gnbPipeMark: pipeMark });
+Object.assign(I, { reportWorkbook, terrainWorkbook, GNB_DEFAULT, gnbChains, buildGnb, drillRods, drawGnb, catalogGnbXlsx, protocolXlsx, parseCover, parseCross, parseCables, gnbPipeMark: pipeMark });
 })();

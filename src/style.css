@@ -174,3 +174,57 @@ svg.draw .pipePlan polyline:first-child{stroke-width:2}
 .terrainPanel .btn.primary{background:#125c59;border-color:#125c59;width:100%}
 .gSource{display:block;color:#125c59;font-size:10px;text-align:center}
 .rvwrap details summary{cursor:pointer;color:#125c59}
+
+/* Локальная предпроверка */
+.btn.auditLaunch{background:#11665f;border-color:#11665f;color:#fff;font-weight:600}
+.btn.auditLaunch:hover{background:#0b504a}
+.auditEmpty{margin:28px;max-width:560px;background:white;border-left:4px solid #11665f}
+#auditDialog{width:min(1120px,96vw);height:min(870px,94vh);height:min(870px,94dvh);max-height:96dvh;max-width:96vw;color:#193543;padding:0;border:none;border-radius:12px;background:white;overflow:hidden}
+#auditDialog[open]{display:flex;flex-direction:column}
+#auditDialog::backdrop{background:#0b233a88}
+#auditDialog header,#auditDialog footer{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 20px;flex:none}
+#auditDialog header{background:#193847;color:white}
+#auditDialog header>div{min-width:0}#auditDialog header>div>div{font-size:13px;color:#cae2e7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#auditDialog header button{color:var(--ink)}#auditDialog h2{font-size:21px}
+#auditDialog footer{border-top:1px solid #cedbe1}
+#auditDialog footer p{max-width:62%;font-size:12px;color:#506874;margin:0}
+.acBody{display:grid;grid-template-columns:37% 1fr;flex:1;min-height:0}
+.acBody aside,.acBody main{min-width:0;overflow:auto;overscroll-behavior:contain}
+.acBody aside{padding:10px 19px;background:#f3f7f8;border-right:1px solid #d5e0e5}
+.acBody main{padding:0 20px 16px}
+.acBody h3{margin:12px 0 6px;font-size:16px}
+.acBody .fld,.acBody input,.acBody select,.acBody textarea{min-width:0;max-width:100%;color:#385363}
+.acBody .fld{font-size:13px}.acBody .fld select,.acBody .fld input{color:#152f3b;padding:8px 7px}
+.acBody textarea{font-size:13px}
+.acBody .acHint{color:#46606e;font-size:12px;line-height:1.55}
+.acGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 10px}
+.acGrid .fld:has(#ac-purpose),.acGrid .fld:has(#ac-section){grid-column:1/-1}
+.acBody details{border-top:1px solid #d5e0e5;padding:11px 0}
+.acBody details summary{font-weight:600;cursor:pointer}
+.acBody details a{display:block;color:#126761;margin:7px 0}
+.acScroll{max-height:240px;overflow:auto;background:#fff}
+.acResults{position:sticky;top:0;background:white;z-index:2;padding:4px 0 8px;border-bottom:1px solid #cfdee3}
+#acFilters{display:flex;gap:5px;flex-wrap:wrap;margin:10px 0}
+#acFilters button{cursor:pointer;border:1px solid var(--tint,#d5e0e5);background:var(--tint,#e6eff3);border-radius:16px;padding:5px 9px;color:var(--fg,#193847);font-size:12px}
+#acFilters button[aria-pressed=true]{border-color:currentColor;box-shadow:0 0 0 1px currentColor}
+.acBody .error{--tint:#fff0ed;--fg:#9e3327}
+.acBody .warning{--tint:#fff5df;--fg:#85500f}
+.acBody .manual{--tint:#eaf1fa;--fg:#24557f}
+.acBody .info{--tint:#e3f4ef;--fg:#12645b}
+#acList article{border-left:3px solid var(--fg);background:var(--tint);border-radius:4px;padding:10px 12px;margin:10px 0;overflow-wrap:anywhere;font-size:13px}
+#acList article div{display:flex;gap:4px 10px;justify-content:space-between;flex-wrap:wrap;color:var(--fg)}
+#acList article p{margin:4px 0 0}
+#acList small,.acLink{font-size:12px}
+.acLink{cursor:pointer;background:none;border:none;padding:0;color:inherit;text-decoration:underline;text-underline-offset:2px;text-align:left;overflow-wrap:anywhere}
+@media(max-width:850px){
+  #auditDialog{width:98vw;max-width:98vw}
+  .acBody{display:block;overflow:auto;overscroll-behavior:contain}
+  .acBody aside,.acBody main{overflow:visible;padding:6px 12px}
+  .acBody .fld input,.acBody .fld select,.acBody textarea{font-size:16px}
+  #auditDialog header,#auditDialog footer{padding:9px 12px}
+  #auditDialog footer{gap:4px;display:block}
+  #auditDialog footer p{max-width:100%;font-size:11px}
+  #auditDialog footer .row{margin:6px 0 0;justify-content:space-between}
+  .acResults{position:static}
+  #acGroup{width:100%}
+}

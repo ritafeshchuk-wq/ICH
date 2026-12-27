@@ -99,8 +99,8 @@ function composition(word) {
 }
 // Справочник пояснений «Абриса» и полевые сокращения ИЧ.
 const FIELD_CODES = [
-  ["лот","лоток,л,нт,lot,lotok,l","лоток (низ трубы)","bottom"],
-  ["низ","н,н.т.,н.тр.,д.т.,д.тр.,n.t.,n.tr.,d.tr.,niz,нтрубы,низтрубы,bottom,н.ф.,д.ф.","низ трубы","bottom"],
+  ["лот","лоток,л,lot,lotok,l","лоток внутри трубы","invert"],
+  ["низ","н,нт,н.т.,н.тр.,д.т.,д.тр.,n.t.,n.tr.,d.tr.,niz,нтрубы,низтрубы,bottom,н.ф.,д.ф.","низ трубы","bottom"],
   ["верх","в,вт,втр,vtr,в.тр,в.т.,в.тр.,v.t.,v.tr.,vt,verh,verkh,втрубы,верхтрубы,top,в.ф.","верх трубы","top"],
   ["нп","низпл,низплиты,нпл,np,npl","низ плиты","np"],
   ["вп","верхпл,верхплиты,впл,vp,vpl","верх плиты","vp"],
@@ -155,7 +155,7 @@ const FIELD_CODES = [
   ["ккс-5","ккср-5,kks-5,kksr-5,большой тип","ККС-5","kks-5"]
 ];
 const fieldKey=s=>compactCode(s).replace(/[.\-–—]/g,'');
-const codeTypes={top:'Верх трубы',bottom:'Низ трубы',axis:'Ось трубы',tube:'Труба по контексту',
+const codeTypes={top:'Верх трубы',bottom:'Наружный низ трубы',invert:'Лоток внутри трубы',axis:'Ось трубы',tube:'Труба по контексту',
   '4028':'Труба / футляр','491':'Кабель НО / ЭС','65':'Опора','478':'Труба ТК','476':'Обечайка ТК',
   np:'Низ плиты',vp:'Верх плиты',dno:'Дно колодца',gnb:'ГНБ',start:'Начало участка',end:'Конец участка',
   path:'Точка трассы',situ:'Существующая сеть',none:'Без высоты',feature:'Отдельный объект',trench:'Траншея',note:'Примечание',
@@ -207,7 +207,7 @@ function explainSuffix(s,idx,base) {
     if(/^(?:\d+)?н\.т\./.test(word))entry=idx.get('низ');
     const {name,t}=entry;
     a.labels.push(name);
-    if(t==='top'||t==='bottom'||t==='axis') {
+    if(t==='top'||t==='bottom'||t==='invert'||t==='axis') {
       if(base==='99'){a.side=true;continue;}
       if(a.role && a.role!==t)a.conflictingRoles=true;
       a.role=t;
@@ -224,7 +224,7 @@ function explainSuffix(s,idx,base) {
     else if(t==='dno')a.code='99';
     else if(t.startsWith('kks-')){a.code='476';a.well=t;}
     else if(Object.hasOwn(materialNames,t))a.material=materialNames[t];
-    else if(/^\d+$/.test(t))a.code=t;
+    else if(/^\d+$/.test(t)||t.startsWith('net:'))a.code=t;
     if(quantity && t!=='491')a.count=+quantity;
     if(diameter && t!=='65' && t!=='491' && t!=='gnb'){
       const spec=composition((quantity?quantity+'d':'d')+diameter);
@@ -247,7 +247,7 @@ function pointToken(p,options,idx) {
   const first=bare.split('_')[0];
   const countFirst=/^\d{1,2}_/.test(bare) && !fixedCode(first) && !idx.get(first)?.own &&
     bare.split('_').slice(1).some(v=>GNB_TOKEN.test(v) || composition(v) ||
-      ['top','bottom','axis','tube'].includes(idx.get(fieldKey(v.replace(/\d+$/,'')))?.t));
+      ['top','bottom','invert','axis','tube'].includes(idx.get(fieldKey(v.replace(/\d+$/,'')))?.t));
   const base=!countFirst && /^(\d+)(?:_(.*))?$/.exec(bare);
   const reserved=base && fixedCode(base[1]);
   const mapped=base && !reserved && idx.get(base[1])?.own;
@@ -303,7 +303,7 @@ function resolveExtraCodes(pts,sessionCount,options) {
       if(p.unparsed?.length && (p.extra || p.code==='4028'))warnings.push('Точка '+p.n+' — не разобрано «'+p.unparsed.join(', ')+'».');
       if(!p.code){
         const from=p.link && /^\.\.\d+$/.test(p.link)?byId.get(+p.link.slice(2)):inOrder?prev:null;
-        const inherit=from && ['491','478','4028'].includes(from.code) && !from.endLine;
+        const inherit=from && (from.code?.startsWith('net:') || NETS.some(n=>n.pipe===from.code)) && !from.endLine;
         p.code=p.dep!=null?'4028':manual || (inherit && !p.startLine && (p.link || !linked) ? from.code : lineCode);
         if(!p.code) {
           p.code='?';
@@ -312,7 +312,7 @@ function resolveExtraCodes(pts,sessionCount,options) {
       }
       if(p.extra && !p.link && inOrder && !p.startLine && !prev.endLine && cfg.links!=='explicit' &&
           (!linked || cfg.links==='number')){
-        const compatible=['491','65','478','4028'].includes(p.code) && ['491','65','478','4028'].includes(prev.code) &&
+        const compatible=(p.code===prev.code && (p.code.startsWith('net:') || NETS.some(n=>n.pipe===p.code))) || ['491','65','478','4028'].includes(p.code) && ['491','65','478','4028'].includes(prev.code) &&
           (p.code===prev.code || p.code==='4028' || prev.code==='4028' ||
            (['491','65'].includes(prev.code) && ['491','65'].includes(p.code)));
         if(compatible && !(prev.code==='65'&&p.code==='65')) {p.link='..';p.autoLink=true;}
@@ -463,7 +463,10 @@ function build(P0, startN, names, net) {
     // У футляра оба конца имеют код 4028. Каждая непрерывная группа
     // рассчитывается отдельно, в том числе поправка за диаметр.
     s.casings = [];
-    const topAt=(p,d)=>p.H+(p.heightRole==='bottom'?d/1000:p.heightRole==='axis'?d/2000:0);
+    const topAt=(p,d)=>{
+      if(p.heightRole==='invert') throw Error('Точка '+p.n+' — внутренний лоток. Для профиля ТК укажите измеренную отметку верха, оси или наружного низа с диаметром.');
+      return p.H+(p.heightRole==='bottom'?d/1000:p.heightRole==='axis'?d/2000:0);
+    };
     s.pts.forEach(p => { p.top = topAt(p,p.code===N.cas?compOf(p.suf)?.d||0:compOf(p.suf)?.d||s.d); p.wall = false; });
     for (let i = 0; i < s.pts.length;) {
       if (s.pts[i].code !== N.cas) { i++; continue; }
@@ -495,7 +498,7 @@ function build(P0, startN, names, net) {
 const NETS = [
   { id: 'gnb', name: 'Закрытый переход (ГНБ)', pipe: '4028', own: ['4028'], kind: 'gnb' },
   { id: 'tk', name: 'Телефонная канализация', well: '476', pipe: '478', cas: '4028', neck: '47', pole: '65', own: ['476', '478'], kind: 'wells' },
-  { id: 'kk', name: 'Кабельная канализация', well: '4026', pipe: '491', cas: '4028', neck: '46', pole: '65', own: ['4026'], kind: null },
+  { id: 'kk', name: 'Кабельная канализация', well: '4026', pipe: '491', cas: '4028', neck: '46', pole: '65', own: ['4026','46'], kind: null },
   { id: 'no', name: 'Кабель НО / ЭС', pipe: '491', cas: '4028', pole: '65', own: ['491', '65'], kind: 'line' },
   { id: 'kl', name: 'Кабельная линия', pipe: '4021', cas: '4028', own: ['4021'], kind: null },
   { id: 'vod', name: 'Водопровод', well: '4044', pipe: '4041', cas: '4043', chamber: '404', neck: '44', own: ['4044', '4041', '4043', '404', '44'], kind: null },
@@ -516,18 +519,60 @@ function directPipePoints(P) {
   }
   return P.filter(p => p.code === '4028' && !other.has(p.ses ?? p.s ?? 0));
 }
+// Исходные связи до фильтрации. Номер из другой сессии и пропуски не образуют ребро.
+function surveyLinks(P){
+  const by=new Map(P.map(p=>[p.n,p])), edges=[], invalid=[];
+  P.forEach((p,i)=>{
+    if(!p.link)return;
+    for(const [k,r] of p.link.slice(2).split(',').entries()){
+      if(!r && k)continue;
+      const q=r?by.get(+r):P[i-1];
+      if(!q||q===p||q.ses!==p.ses||(q.s||0)!==(p.s||0)||(!r&&p.gap)){
+        invalid.push({p,r});continue;
+      }
+      edges.push([q,p]);
+    }
+  });
+  return {edges,invalid};
+}
+// У 491 два назначения. Обечайка относится только к своей связной цепочке.
+// Опора или явное обозначение НО/ЭС в такой цепочке требует разбора человеком.
+function cableGroups(P){
+  const kk=new Set(), uncertain=new Set();
+  if(!P.some(p=>p.code==='4026'||p.code==='46'))return {kk,uncertain};
+  const graph=new Map(P.filter(p=>['491','65','4028','4026','46'].includes(p.code)).map(p=>[p,[]]));
+  for(const [a,b] of surveyLinks(P).edges)if(graph.has(a)&&graph.has(b)){
+    graph.get(a).push(b);graph.get(b).push(a);
+  }
+  const seen=new Set();
+  for(const start of graph.keys()){
+    if(seen.has(start))continue;
+    const chain=[start];seen.add(start);
+    for(const a of chain)for(const b of graph.get(a))if(!seen.has(b)){seen.add(b);chain.push(b);}
+    if(!chain.some(p=>p.code==='4026'||p.code==='46'))continue;
+    const ambiguous=chain.some(p=>p.code==='65'||p.code==='491'&&/(?:^|_)(но|эс|no|es)(?:_|$)/.test(compactCode(p.txt).replace(/\.\.[\d,]*/g,'')));
+    for(const p of chain){
+      if(ambiguous)uncertain.add(p);
+      if(!ambiguous||p.code==='4026'||p.code==='46')kk.add(p);
+    }
+  }
+  return {kk,uncertain};
+}
 // какие сети есть в съёмке: по «своим» кодам; общие коды (4028, 65, 99) относятся к найденной сети
 function detectNets(P) {
   const cnt = {}; P.forEach(p => { cnt[p.code] = (cnt[p.code] || 0) + 1; });
+  const {kk}=cableGroups(P);
   const found = [];
   NETS.forEach(n => {
-    let own = n.own.filter(c => cnt[c]);
+    const subset=n.id==='no'?P.filter(p=>!kk.has(p)):n.id==='kk'?[...kk]:P;
+    const total=c=>subset===P?cnt[c]:subset.filter(p=>p.code===c).length;
+    let own = n.own.filter(c => total(c));
     if (n.id === 'gnb' && !P.some(p => p.code === '4028' && p.dep != null)) own = [];   // ГНБ — только если у точек 4028 есть глубины локатора
-    if (n.id === 'no' && (cnt['4026'] || !cnt['491'])) own = [];          // 491 с обечайками 4026 — это кабельная канализация
+    if (n.id === 'no' && !total('491')) own = [];
     if (n.id === 'tep' && !cnt['4074'] && !cnt['4071'] && !cnt['4073'] && !cnt['407']) own = [];   // 47 одна — горловина ТК
     if (!own.length) return;
     const codes = n.kind === 'gnb' ? ['4028'] : [n.well, n.pipe, n.cas, n.neck, n.pole, n.chamber, '99'].filter(Boolean);
-    found.push({ net: n, points: P.filter(p => codes.includes(p.code)).length, codes: own.map(c => c + ' ×' + cnt[c]).join(', ') });
+    found.push({ net: n, points: subset.filter(p => codes.includes(p.code)).length, codes: own.map(c => c + ' ×' + total(c)).join(', ') });
   });
   // 4028 входит и в другие сети. Отдельно показываем съёмку трубы только
   // при отсутствии конкурирующих кодов сети и глубин в этом выезде.
@@ -536,7 +581,7 @@ function detectNets(P) {
     points: direct.length, codes: '4028 ×' + direct.length });
   const known = new Set([].concat(...NETS.map(n => [n.well, n.pipe, n.cas, n.neck, n.pole, n.chamber].filter(Boolean)), ['99']));
   const situ = P.filter(p => isSitu(p.code)).length, unknown = [...new Set(P.filter(p => !known.has(p.code) && !isSitu(p.code)).map(p => p.code))];
-  return { found, situ, unknown };
+  return { found, situ, unknown, kk };
 }
 
 // ---------------- линейная сеть с опорами (НО / ЭС) ----------------
@@ -547,7 +592,9 @@ const compOf = suf => {   // _2x63, _2d63 — две трубы Ø63; _d63 ил�
 // перепрыгнуть за границу выезда или через точку другой коммуникации.
 function lineSources(all, N, warn) {
   const by = new Map(all.map(p => [p.n, p])), refs = new Map();
-  const candidates = all.filter(p => [N.pipe, N.cas, N.pole].includes(p.code));
+  const {kk,uncertain}=N.id==='no'?cableGroups(all):{kk:new Set(),uncertain:new Set()};
+  if(uncertain.size)warn.push('В одной цепочке есть признаки КК и НО / ЭС. Проверьте разделение сетей у т. '+[...uncertain].map(p=>p.n).join(', ')+'.');
+  const candidates = all.filter(p => !kk.has(p) && [N.pipe, N.cas, N.pole].includes(p.code));
   const links = new Map(candidates.map(p => [p, []]));
   all.forEach((p, i) => {
     if (!p.link) return;
@@ -1251,7 +1298,7 @@ const DEMO_PROJECT = { object: 'Пример (условные данные)', w
   spans: [{ n: 1, d: 110, len: 39.50 }, { n: 1, d: 110, len: 39.40, casing: { D: 325, L: 23.0 } }, { n: 1, d: 110, len: 37.30 }] };
 
 // сведения об авторе: подпись и отпечаток — как в «Абрисе» и других программах автора; удалять и изменять нельзя
-const APP = { name: 'ИЧ', version: '1.3.0', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
+const APP = { name: 'ИЧ', version: '1.4.0', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
 APP.notice = '© ' + APP.author + ', ' + APP.year + '. Все права защищены. Отпечаток автора ' + APP.authorMark;
-window.ICH = { APP, rnd, zip, xe, unit, cp1251, drawNotes, catalogXlsx, NETS, detectNets, directPipePoints, compOf, FIELD_CODES, codeModes, linkModes, codeTypes, fieldKey, fixedCode, langIndex, buildLine, drawLine, drawLineTable, decode, readDXF, readARE, parsePoints, build, compare, Dwg, drawPlan, drawProfile, drawWells, toDXF, toSVG, fnum, num, esc, demo, DEMO_PROJECT };
+window.ICH = { APP, rnd, zip, xe, unit, cp1251, drawNotes, catalogXlsx, NETS, detectNets, surveyLinks, cableGroups, directPipePoints, compOf, FIELD_CODES, codeModes, linkModes, codeTypes, fieldKey, fixedCode, langIndex, buildLine, drawLine, drawLineTable, decode, readDXF, readARE, parsePoints, build, compare, Dwg, drawPlan, drawProfile, drawWells, toDXF, toSVG, fnum, num, esc, demo, DEMO_PROJECT };
 })();

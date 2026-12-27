@@ -509,7 +509,10 @@ test('Труба. Тип H из кода важнее положения точ�
   const {m,cfg}=S.res;
   assert.equal(cfg.pattern,'codes');
   assert.equal(cfg.material,'ПНД');
-  assert.deepEqual(Array.from(m.pts,p=>p.top),[10.2,9,8.1,9.7]);
+  assert.deepEqual(Array.from(m.pts,p=>p.top),[10.2,9,8.1,null]);
+  assert.match(m.errors.join(' '),/толщина стенки/);
+  assert.equal(m.pts[3].role,'invert');
+  assert.equal(I.buildPipe(S.parsed.pts,{wall:'10'}).pts[3].top,9.69);
   assert.equal(I.buildPipe(S.parsed.pts,{edits:{1:{role:'bottom'}}}).pts[1].top,9.2);
   chooser.onchange();
   assert.equal(S.res.runs.length,4);
@@ -676,4 +679,163 @@ test('ГНБ от трубы. Смена подосновы, ручная зем
   assert.equal(S.res.m.missing,4);
   assert.equal(S.res.m.bore,undefined);
   assert.equal(JSON.stringify(raw),old);
+});
+
+const acRaw=(codes,s=0)=>codes.map((txt,i)=>({txt,s,num:String(i+1),H:100+i/10,x:i*10,y:200}));
+test('Лоток и наружный низ различаются. Нет выдуманной толщины стенки в расчёте и в профиле',()=>{
+  const {I}=app();
+  const raw=acRaw(['4028_лоток200','4028.._низ200','4028.._н.т.','4028.._lot','4028.._нт']);
+  const p=I.parsePoints(raw).pts;
+  assert.deepEqual(Array.from(p,x=>x.heightRole),['invert','bottom','bottom','invert','bottom']);
+  for(const wall of [null,0,100,500,-4,'12abc']){
+    const m=I.buildPipe(p,{wall,confirmed:true});
+    assert.ok(m.errors.length);assert.equal(m.pts[0].top,null);assert.equal(m.Lprof,null);
+    assert.equal(m.segs[0].slope,null);assert.equal(m.pts[0].h,100);
+  }
+  const m=I.buildPipe(p,{wall:'12,5'});
+  assert.equal(m.errors.length,0);
+  assert.ok(Math.abs(m.pts[0].top-100.1875)<1e-8);
+  assert.ok(Math.abs(m.pts[0].bottom-99.9875)<1e-8);
+  assert.ok(Math.abs(m.pts[1].top-100.3)<1e-8);
+  assert.equal(I.parsePoints(acRaw(['4051_низ_лоток'])).rejected.length,1);
+  const tk=I.demo();tk[3].txt='478_лоток110';
+  assert.throws(()=>I.build(I.parsePoints(tk).pts),/лоток/);
+  const bore=acRaw(['4028_лоток','4028..','4028..']);bore[1].num='2-1.0';
+  assert.throws(()=>I.buildGnb(I.parsePoints(bore).pts,I.GNB_DEFAULT),/Лоток/);
+});
+test('КК и НО. Изолированная обечайка не скрывает 491, связанная КК не попадает на план НО',()=>{
+  const {I,api,S}=app();
+  api.addSurvey('mixed.are',acRaw(['491','491..','4026','491','491..']));
+  assert.deepEqual(Array.from(S.det.found,f=>f.net.id),['kk','no']);
+  assert.deepEqual(Array.from(S.res.m.points,p=>p.n),[1,2,4,5]);
+  const no=I.NETS.find(n=>n.id==='no');
+  const points=c=>I.parsePoints(acRaw(c)).pts;
+  for(const codes of [['4026','491..','491..','491','491..','65..'],['491','491..','4026..2','491','491..','65..']]){
+    const p=points(codes), line=I.buildLine(p,no);
+    assert.deepEqual(Array.from(line.points,q=>q.n),[4,5,6]);
+    assert.equal(line.edges.length,2);
+    assert.equal(I.detectNets(p).found.find(n=>n.net.id==='no').points,3);
+  }
+  assert.equal(I.detectNets(points(['491','491..','4026..'])).found.some(n=>n.net.id==='no'),false);
+  const mixed=I.parsePoints([...acRaw(['4026','491..']),...acRaw(['491','491..'],1)]).pts;
+  assert.deepEqual(Array.from(I.buildLine(mixed,no).points,p=>p.n),[1001,1002]);
+  assert.ok(I.cableGroups(points(['4026','491..','65..'])).uncertain.size);
+});
+test('Авточекер. Все 19 групп, поля по назначению, цифровые и текстовые коды, без изменения КГС',()=>{
+  const {api,I,S}=app();
+  const examples=['4041','4091','дренаж','4051','4071','4061','воздухопровод','491','4021','волс','сигнализация','4026','478','тоннель','4028','коллектор','илопровод','4044','405','ковёр','эхз','фундаментздания','лэп'];
+  const raw=acRaw(examples);
+  api.addSurvey('all.are',raw);
+  const before=JSON.stringify(S.parsed),r=I.precheck(S);
+  assert.deepEqual([...new Set(r.groups.map(g=>I.checkTypes[g.id].group))].sort((a,b)=>a-b),Array.from({length:19},(_,i)=>i+1));
+  assert.equal(new Set(r.groups.map(g=>g.id)).size,Object.keys(I.checkTypes).length);
+  assert.equal(JSON.stringify(S.parsed),before);
+  S.proj.audit={sections:{}};
+  for(const g of r.groups){
+    assert.ok(g.keys.length>=3,g.name);
+    assert.ok(r.issues.some(x=>x.index===g.index&&x.rule==='Узлы по проекту'));
+    S.proj.audit.sections[g.key]={values:{count:'0',pressure:'?',channel:'Канальная',voltage:10,high:0,low:5,flow:'Напорная'}};
+  }
+  const v=I.precheck(S);
+  const issue=(id,re)=>v.issues.some(x=>x.level==='error'&&v.groups[x.index]?.id===id&&re.test(x.message));
+  assert.ok(issue('gaz',/Давление/));assert.ok(issue('power',/35/));
+  assert.ok(issue('tk',/отверстий/));assert.ok(issue('collector',/выше низа/));
+  assert.ok(v.groups.find(g=>g.id==='no').keys.includes('stations'));
+  assert.ok(v.groups.find(g=>g.id==='tep').keys.includes('channelType'));
+  assert.ok(v.groups.find(g=>g.id==='kan').keys.includes('outer'));
+  assert.equal(I.parsePoints(acRaw(['газопровод','.._верх200'])).pts[1].code,'4061');
+  for(const [key,aliases] of I.FIELD_CODES)for(const txt of [key,...aliases.split(',')]){
+    assert.equal(I.parsePoints(acRaw([txt])).rejected.length,0,txt);
+  }
+});
+test('Авточекер. Самотёк только по связанным лоткам, сток в обе стороны, точные допуски и каталоги по номерам',()=>{
+  const {api,I,S,root}=app();
+  api.addSurvey('water.are',acRaw(['4051_лоток','4051.._лоток','4051.._низ']));
+  assert.match(root.html,/auditHere/);
+  const g=I.precheck(S).groups[0];
+  const a={values:{flow:'Самотёк',direction:'По связям'},ich:'1 200 0 100,03\n2 200 10 100,131\n3 200 20 100,2',rd:'1;200;0,60;100,6\n2;200;10.61;100.1'};
+  S.proj.audit={sections:{[g.key]:a}};
+  const r=I.precheck(S);
+  assert.ok(r.groups[0].keys.includes('inner')&&!r.groups[0].keys.includes('outer'));
+  assert.equal(r.issues.filter(x=>x.rule==='Уклон').length,1);
+  assert.match(r.issues.find(x=>x.rule==='Тип H').message,/т. 3/);
+  assert.equal(r.issues.filter(x=>x.level==='error'&&x.rule.includes('КГС')).length,2);
+  assert.ok(r.issues.some(x=>x.rule==='ИЧ ↔ КГС'&&x.message.includes('№2')));
+  a.values.direction='Против связей';
+  assert.equal(I.precheck(S).issues.filter(x=>x.rule==='Уклон').length,0);
+  a.values.flow='Напорная';
+  assert.equal(I.precheck(S).issues.filter(x=>x.rule==='ИЧ ↔ КГС'&&x.level==='error').length,0);
+  const dup=I.checkCatalog('1 20 10 150\n1 20 10 150\n1 20 10 150\n2 12 13');
+  assert.equal(dup.values.size,0);assert.equal(dup.errors.length,3);
+  const p={x:0,y:0,H:0};
+  assert.equal(I.checkPairs(p,{...p,x:.08,y:.06,H:.1},false,false).bad,false);
+  assert.equal(I.checkPairs(p,{...p,x:.08,y:.07},false,false).bad,true);
+  assert.equal(I.checkPairs(p,{...p,H:null},false,false).missing,true);
+});
+test('Авточекер. ZIP, проблемы геометрии, неизвестный код, отдельный журнал ГНБ и отчёт Excel',()=>{
+  const {I,api,S}=app();
+  const raw=acRaw(['9998','9998..','9998..9','799','bad']);raw[1].x=0;raw[2].H=null;
+  api.addSurvey('test.are',raw);
+  const r=I.precheck(S);
+  for(const code of ['Связи','План','Длина','Высота','Назначение','Чтение'])assert.ok(r.issues.some(x=>x.rule===code),code);
+  S.proj.audit={sections:{[r.groups[0].key]:{type:'vod',values:{method:'ГНБ'}}}};
+  const pack=files=>({name:'set.zip',files:I.zipEntries(I.zip(files))});
+  const bad=I.precheck(S,pack([['draft.DXF','text'],['journal.csv','x']]));
+  assert.equal(bad.bores,1);
+  assert.ok(bad.issues.some(x=>x.rule==='ГНБ · журнал'));
+  assert.ok(bad.issues.some(x=>x.rule==='ZIP'&&x.level==='error'));
+  assert.throws(()=>I.zipEntries(new Uint8Array(8)));
+  const ok=I.precheck(S,pack([['file.PDF','text']]));
+  assert.ok(!ok.issues.some(x=>x.rule==='ZIP'&&x.level==='error'));
+  assert.equal(I.zipEntries(I.precheckWorkbook(S,ok)).filter(x=>x.name.includes('worksheets/sheet')).length,3);
+});
+test('Авточекер. Правки сохраняются по измерениям при смене выездов, новые точки не наследуют их',async()=>{
+  const {I,api,S}=app();
+  api.addSurvey('a.are',acRaw(['4041','4041..']));
+  api.addSurvey('b.are',acRaw(['4091','4091..']));
+  const g=I.precheck(S).groups[1];
+  S.proj.audit={sections:{[g.key]:{type:'drain',values:{outer:210}}}};
+  await api.saveJobNow();
+  const id=S.job.id;await api.closeJob();await api.openJob(id);
+  S.job.surveys[0].on=false;api.rebuild();api.compute();
+  const after=I.precheck(S).groups[0];
+  assert.equal(after.id,'drain');assert.equal(after.values.outer,210);
+  S.job.surveys[1].raw[0].H+=1;api.rebuild();api.compute();
+  assert.equal(I.precheck(S).groups[0].id,'vst');
+});
+
+test('Окно авточекера. Работа без построения, ввод параметров, фильтр, ZIP, скачивание отчёта, повторное открытие',async()=>{
+  const {I,S,api,nodes,window}=app();
+  api.addSurvey('a.are',acRaw(['4051_лоток','4051.._лоток']));
+  const panel=nodes.get('auditDialog'),parts=new Map();
+  panel.querySelector=id=>{
+    if(!parts.has(id))parts.set(id,{scrollIntoView(){},checked:false,dataset:{}});
+    return parts.get(id);
+  };
+  panel.showModal=()=>panel.open=true;
+  panel.close=()=>{panel.open=false;panel.onclose();};
+  nodes.get('auditHere').onclick();
+  const part=id=>panel.querySelector('#ac'+id);
+  assert.ok(panel.open);
+  const set=(ac,value,tagName='SELECT')=>panel.oninput({target:{dataset:{ac},value,tagName}});
+  set('flow','Самотёк');set('direction','По связям');
+  assert.match(part('List').innerHTML,/Обратный уклон/);
+  set('ich','1 200 0 100.04\n2 200 10 100.10','TEXTAREA');
+  set('kgs','контроль 1','INPUT');
+  part('Run').onclick();
+  part('Filters').onclick({target:{closest:()=>({dataset:{level:'error'}})}});
+  assert.match(part('List').innerHTML,/ΔH 0,040/);
+  assert.doesNotMatch(part('List').innerHTML,/Обратный уклон/);
+  await part('Zip').onchange({target:{files:[{name:'a.zip',size:256,arrayBuffer:async()=>I.zip([['x.dxf','a']])}]}});
+  assert.match(part('List').innerHTML,/рабочий DXF/);
+  part('Excel').onclick();
+  assert.match(window.saved.name,/предпроверка ИЧ.xlsx/);
+  assert.equal(I.zipEntries(window.saved.bytes).length,8);
+  part('Close').onclick();assert.ok(!panel.open);
+  await api.saveJobNow();
+  const id=S.job.id;await api.closeJob();await api.openJob(id);
+  assert.equal(S.proj.audit.kgs,'контроль 1');
+  assert.equal(I.precheck(S).groups[0].values.flow,'Самотёк');
+  assert.equal(I.precheck(S).counts.error,1);
+  assert.ok(!JSON.stringify(S.proj).includes('x.dxf'));
 });
