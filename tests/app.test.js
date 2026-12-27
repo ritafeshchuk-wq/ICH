@@ -394,3 +394,105 @@ test('Окно сдачи в сборке. Подтверждения и ист�
   assert.equal(S.proj.releases[1].date,'2027-01-20');
   set('scope','другой участок');assert.ok(f.issueZip.disabled&&!f.docsOK.checked);
 });
+
+function pipeSurvey() {
+  return [10,9,8,9.5].map((H,i)=>({x:100+i*3,y:200+i*4,num:String(i+1),H,txt:i?'4028..':'4028'}));
+}
+test('4028 с абсолютными H даёт трубу, без ложного ГНБ и вымышленных глубин',()=>{
+  const {api,S,I,root,nodes,window}=app();
+  const raw=pipeSurvey(), before=JSON.stringify(raw);
+  api.addSurvey('pipe.dxf',raw);
+  const {m,D}=S.res;
+  assert.equal(S.res.kind,'pipe',S.err);
+  assert.match(root.html,/Характеристики трубы/);
+  assert.doesNotMatch(root.html,/Не распознано ни одной сети/);
+  assert.equal(m.Lplan,15);
+  assert.deepEqual(Array.from(m.pts,p=>p.role),['top','bottom','bottom','top']);
+  assert.deepEqual(Array.from(m.pts,p=>p.top),[10,9.2,8.2,9.5]);
+  assert.ok(m.pts.every(p=>p.ground==null && p.depth==null));
+  assert.ok(m.draft);
+  assert.equal(m.segs.length,3);
+  assert.ok(Math.abs(m.Lprof-(Math.hypot(5,.8)+Math.hypot(5,1)+Math.hypot(5,1.3)))<1e-8);
+  assert.equal(JSON.stringify(raw),before);
+  for(const tab of ['profile','plan','all','table']) {
+    S.tab=tab; S.view=null; api.render();
+    if(tab==='table') assert.match(root.html,/Принято H/);
+    else assert.ok(S.view.every(Number.isFinite));
+  }
+  assert.ok(!D.e.some(e=>e.l==='ИЧ_Земля'));
+  const dxf=I.decode(I.toDXF(D),true);
+  assert.match(dxf,/Предварительный чертёж/);
+  assert.doesNotMatch(dxf,/ГНБ|NaN|Infinity|undefined/);
+  nodes.get('pipeExcel').onclick();
+  const xml=Buffer.from(window.saved.bytes).toString('utf8');
+  assert.match(xml,/H исход/);
+  assert.match(xml,/r="H5"[^>]*><v>9.2</);
+});
+test('4028. Изменения диаметра, типа H, высоты и земли переживают повторное открытие',async()=>{
+  const {api,S,I,nodes,document}=app();
+  const editors=[
+    {type:'text',dataset:{pipe:'diameter'},value:'320'},
+    {type:'select-one',tagName:'SELECT',dataset:{point:'1',value:'role'},value:'axis'},
+    {type:'text',dataset:{point:'1',value:'h'},value:'9,1'},
+    {type:'text',dataset:{point:'1',value:'ground'},value:'10,5'},
+    {type:'checkbox',dataset:{pipe:'reverse'},checked:true},
+    {type:'select-one',tagName:'SELECT',dataset:{pipe:'pattern'},value:'top'}
+  ];
+  const undo={dataset:{undo:'1'}};
+  document.querySelectorAll=s=>s==='[data-pipe],[data-point]'?editors:s==='[data-undo]'?[undo]:[];
+  api.addSurvey('pipe.dxf',pipeSurvey());
+  editors[0].oninput();editors[1].onchange();editors[2].oninput();editors[3].oninput();editors[4].onchange();
+  const id=S.job.id;
+  await api.saveJobNow(); await api.closeJob(); await api.openJob(id);
+  const p=S.res.m.pts[2];
+  assert.equal(p.n,2);
+  assert.equal(p.H,9);
+  assert.equal(p.h,9.1);
+  assert.equal(p.role,'axis');
+  assert.equal(I.rnd(p.top),9.26);
+  assert.equal(I.rnd(p.depth),1.24);
+  assert.equal(S.res.m.pts[1].top,8.32);
+  assert.equal(S.job.surveys[0].raw[1].H,9);
+  editors[5].onchange();
+  assert.equal(S.res.m.pts[2].top,9.1);
+  undo.onclick();assert.equal(S.res.m.pts[2].top,9);
+  assert.equal(S.res.m.pts[2].ground,null);
+  nodes.get('pipeReset').onclick();nodes.get('pipeReset').onclick();
+  assert.equal(S.res.m.pts[1].top,9.2);
+});
+test('4028. Границы выездов, разрыв связи и точки ситуации не соединяются автоматически',()=>{
+  const {I}=app();
+  const parse=raw=>I.parsePoints(raw).pts;
+  const a=pipeSurvey(), b=pipeSurvey().map(p=>({...p,x:p.x+50,s:1,txt:'4028..'}));
+  const many=I.pipeRuns(parse(a.concat(b)));
+  assert.deepEqual(Array.from(many.runs,r=>r.length),[4,4]);
+  assert.ok(many.issues.length);
+  a[1].txt='701';
+  assert.deepEqual(Array.from(I.pipeRuns(parse(a)).runs,r=>r.length),[1,2]);
+  a[2].txt='4028..1';
+  assert.deepEqual(Array.from(I.pipeRuns(parse(a)).runs,r=>r.length),[3]);
+  a[2].txt='4028..88';
+  assert.ok(I.pipeRuns(parse(a)).issues.length);
+});
+test('4028 не меняет распознавание НО, ТК, ГНБ. Состав из кода имеет приоритет',()=>{
+  const {I}=app(), kinds=raw=>Array.from(I.detectNets(I.parsePoints(raw).pts).found,f=>f.net.kind);
+  const raw=pipeSurvey();
+  raw[1].num='2-1.30';assert.deepEqual(kinds(raw),['gnb']);
+  raw[1].num='2'; raw[0].txt='491';assert.deepEqual(kinds(raw),['line']);
+  raw[0].txt='476';assert.deepEqual(kinds(raw),['wells']);
+  raw[0].txt='4028_3d125';
+  const pipe=I.buildPipe(I.parsePoints(raw).pts);
+  assert.equal(pipe.cfg.count,3);assert.equal(pipe.pts[1].top,9.125);
+});
+test('4028. Пропущенная H, неверный диаметр и одиночная точка видны для исправления',()=>{
+  const {api,S,I,root}=app(), raw=pipeSurvey();
+  raw[1].H=null;api.addSurvey('pipe.dxf',raw);
+  assert.ok(S.res.m.errors.length);assert.match(root.html,/Проверьте H в т. 2/);
+  assert.ok(I.buildPipe(S.parsed.pts.slice(0,1)).errors.length);
+  for(const diameter of [0,-15,'','21мм'])assert.ok(I.buildPipe(S.parsed.pts,{diameter,edits:{1:{h:9}}}).errors.length);
+  const edits=Object.fromEntries(raw.map((p,i)=>[i,{ground:11}]));
+  edits[1].h='9';
+  const m=I.buildPipe(S.parsed.pts,{edits,confirmed:true});
+  assert.equal(m.draft,false);assert.equal(m.errors.length,0);
+  assert.equal(m.pts[0].depth,1);
+});

@@ -192,6 +192,7 @@ function compute() {
     if (!f) throw new Error('В съёмке нет кодов известных сетей (476, 491, 4041…). Проверьте коды точек.');
     const net = S.netSel = f.net;
     if (!net.kind) throw new Error('Сеть «' + net.name + '» распознана, но ИЧ для неё программа пока не строит. Пришлите образец ИЧ этой сети — научим.');
+    if (net.kind === 'pipe') { computePipe(P); return; }
     if (net.kind === 'line') {
       // После следующего выезда с точками другой сети остаёмся на прежней ИЧ.
       if(!S.set.net)S.set.net=net.id;
@@ -368,10 +369,10 @@ function objForm() {
     + f('org', 'Организация', 'ООО «…»')
     + '<label class="fld">Вид сети в штампе и каталоге<select data-obj="kind">' + kinds.map(k => '<option' + (o.kind === k ? ' selected' : '') + '>' + k + '</option>').join('') + '</select></label>'
     + '<label class="fld">Объект<textarea data-obj="object" rows="3" placeholder="Комплексное благоустройство …">' + esc(o.object || '') + '</textarea></label>'
-    + '<div class="two">' + f('ks', 'КС №', '48888-23,5851-24') + f('contract', 'N договора', '6/05911-23') + '</div>'
+    + '<div class="two">' + f('ks', 'КС №', 'Номер КС') + f('contract', 'N договора', 'Номер договора') + '</div>'
     + '<div class="two">' + f('author', 'Составитель') + f('device', 'Прибор') + '</div>'
     + (S.res && S.res.kind === 'line' ? '<details class="grp" open><summary>Лист НО / ЭС · штамп</summary>'
-      + f('designer', 'Проектная организация', 'ООО «…»') + '<div class="two">' + f('projNo', '№ проекта', '01-02-…-ЛО') + f('ops', 'Согласование с ОПС №', '3432-26') + '</div>'
+      + f('designer', 'Проектная организация', 'ООО «…»') + '<div class="two">' + f('projNo', '№ проекта', '01-02-…-ЛО') + f('ops', 'Согласование с ОПС №', 'Номер согласования') + '</div>'
       + '<div class="two">' + f('insp', 'Инспекция', 'Административная инспекция СЗАО') + f('order', 'Ордер №') + '</div>'
       + '<div class="two">' + f('yStart', 'Стр-во начато', '2026') + f('yEnd', 'Стр-во окончено', '2026') + '</div>'
       + '<div class="two">' + f('post1', 'Должность 1', 'Зам. ген. директора') + f('name1', 'Фамилия') + '</div><div class="two">' + f('post2', 'Должность 2', 'Нач. ПТО') + f('name2', 'Фамилия') + '</div><div class="two">' + f('post3', 'Должность 3', 'Геодезист') + f('name3', 'Фамилия') + '</div>'
@@ -494,7 +495,7 @@ function netsBlock() {
   const d = S.det; if (!d) return '';
   let h = '<h3 class="sh">Сети в съёмке</h3>';
   if (!d.found.length) h += '<p class="fine">Не распознано ни одной сети.</p>';
-  h += '<div class="nets">' + d.found.map(f => '<button class="net' + (S.netSel === f.net ? ' on' : '') + '" data-net="' + f.net.id + '"><b>' + esc(f.net.name) + '</b><span>' + esc(f.codes) + '</span><em class="' + (f.net.kind ? 'yes' : 'no') + '">' + (f.net.kind === 'wells' ? 'ИЧ: план, профиль, сверка' : f.net.kind === 'line' ? 'ИЧ: план и ведомость' : f.net.kind === 'gnb' ? 'ИЧ: профиль, сечения, протокол' : 'пока не обучена') + '</em></button>').join('') + '</div>';
+  h += '<div class="nets">' + d.found.map(f => '<button class="net' + (S.netSel === f.net ? ' on' : '') + '" data-net="' + f.net.id + '"><b>' + esc(f.net.name) + '</b><span>' + esc(f.codes) + '</span><em class="' + (f.net.kind ? 'yes' : 'no') + '">' + (f.net.kind === 'wells' ? 'ИЧ: план, профиль, сверка' : f.net.kind === 'line' ? 'ИЧ: план и ведомость' : f.net.kind === 'pipe' ? 'План, профиль и отметки' : f.net.kind === 'gnb' ? 'ИЧ: профиль, сечения, протокол' : 'пока не обучена') + '</em></button>').join('') + '</div>';
   if (d.situ) h += '<p class="fine">Ситуация (7…): ' + d.situ + ' т. — в ИЧ не входит.</p>';
   if (d.unknown.length) h += '<p class="issue">Неизвестные коды: ' + esc(d.unknown.join(', ')) + '</p>';
   return h;
@@ -576,6 +577,119 @@ function selectLinkPoint(m, e) {
   if (S.link.a === k) { S.link.a = null; render(); return; }
   toggleLink(m, S.link.a, k); S.link.a = null; save(); compute(); render();
 }
+// ---------- Отдельная труба 4028 по абсолютным H ----------
+function computePipe(P) {
+  const {runs,issues} = I.pipeRuns(P);
+  if (!runs.length) throw Error('Нет самостоятельных участков трубы 4028.');
+  const keys = runs.map(run => I.pipeKey(run,S.job?.surveys[run[0].s || 0]?.id ?? run[0].s));
+  const ci = Math.max(0,keys.indexOf(S.set.pipeRun)), key=keys[ci], run=runs[ci];
+  const options = S.proj.pipeOptions ||= {};
+  const cfg = options[key] ||= I.pipeDefaults(run);
+  const m = I.buildPipe(run,cfg), D=geoDwg(m.pts);
+  if (D.geoN) {
+    const pad=num(S.set.geoPad)||40, xs=run.map(p=>p.x), ys=run.map(p=>p.y);
+    D.e=I.clipPrims(D.e,[Math.min(...xs)-pad,Math.min(...ys)-pad,Math.max(...xs)+pad,Math.max(...ys)+pad]);
+    D.geoN=D.e.length;
+  }
+  if(issues.length || S.parsed.skipped.length) m.draft=true;
+  I.drawPipe(D,m);
+  const warn = [...m.errors,...issues,...m.warn];
+  if(S.parsed.skipped.length) warn.push('Пропущено точек при чтении файла — '+S.parsed.skipped.length+'. Проверьте номера и коды.');
+  S.res = {kind:'pipe',m,D,cfg,keys,ci,runs,warn,mode:'Труба по отметкам съёмки'};
+}
+function renderPipe() {
+  const {m,D,cfg,runs,ci,keys,warn}=S.res, first=m.pts[0], last=m.pts.at(-1), bad=m.errors.length>0;
+  const opts=(dict,v)=>Object.entries(dict).map(([k,t])=>'<option value="'+k+'"'+(v===k?' selected':'')+'>'+esc(t)+'</option>').join('');
+  const input=(key,label,numeric=false)=>'<label class="fld">'+label+'<input id="pipe-'+key+'" data-pipe="'+key+'" '+
+    (numeric?'inputmode="decimal"':'maxlength="52"')+' value="'+esc(cfg[key])+'"></label>';
+  const checkbox=(key,label)=>'<label class="chk"><input type="checkbox" id="pipe-'+key+'" data-pipe="'+key+'"'+(cfg[key]?' checked':'')+'> '+label+'</label>';
+  const segment=(run,i)=>'<button class="net'+(i===ci?' on':'')+'" data-run="'+i+'"><b>т. '+run[0].n+' – '+run.at(-1).n+'</b><span>'+esc(run[0].sname)+' · '+run.length+' т.</span></button>';
+  const summary='<h2>Труба / футляр</h2><ul class="files"><li>Точки '+first.n+' → '+last.n+' · всего '+m.pts.length+'</li>'+
+    (bad?'':'<li>В плане <b>'+fnum(m.Lplan)+' м</b></li><li>По профилю <b>'+fnum(m.Lprof)+' м</b></li><li>'+esc(m.mark)+'</li>')+'</ul>';
+  const side=summary+'<button class="btn small pipeJump" id="pipeJump">К характеристикам и выгрузке ↓</button>'+(runs.length>1?'<h3 class="sh">Участки съёмки</h3><div class="nets">'+runs.map(segment).join('')+'</div>':'')+
+    netsBlock()+geoBlock()+projBlock();
+  const tabs=[['plan','План'],['profile','Профиль'],['table','Ведомость'],['all','Весь чертёж']].filter(([id])=>id!=='profile'||!bad);
+  if(S.pdf) tabs.push(['pdf','Проект']);
+  if(!tabs.some(t=>t[0]===S.tab)) {S.tab='plan';S.view=null;}
+  const tabBar='<div class="tabs">'+tabs.map(([id,t])=>'<button class="tab'+(id===S.tab?' on':'')+'" data-tab="'+id+'">'+t+'</button>').join('')+
+    (S.tab==='table'?'':zoomBar())+'</div>';
+  const table='<div class="desk-scroll rvwrap"><div class="pad"><h3>Отметки трубы, м</h3><p class="hint">H из файла сохранена. Изменения отмечены звёздочкой.</p>'+
+    '<table class="sum"><thead><tr><th>Точка</th><th>От начала</th><th>H из файла</th><th>Принято H</th><th>Снято</th><th>Верх</th><th>Низ</th><th>Земля</th><th>Глубина</th></tr></thead><tbody>'+
+    m.pts.map(p=>'<tr><td>'+p.n+'</td><td>'+fnum(p.st)+'</td><td>'+fnum(p.H,3)+'</td><td>'+fnum(p.h,3)+(p.h!==p.H?' *':'')+'</td><td>'+esc(I.pipeRoles[p.role])+'</td>'+
+      [p.top,p.bottom,p.ground,p.depth].map(h=>'<td>'+fnum(h,3)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div></div>';
+  const drawing=()=>{
+    const svg=(a,b)=>I.toSVG({e:D.e.slice(a,b)});
+    const plan=S.tab==='profile'?'':'<g opacity=".76">'+svg(0,D.geoN)+'</g><g class="pipePlan">'+svg(D.geoN,D.planEnd)+'</g>';
+    return plan+(S.tab==='plan'?'':svg(D.planEnd));
+  };
+  const desk=tabBar+(S.tab==='pdf'?pdfDesk():S.tab==='table'?table:
+    '<div class="desk-scroll" id="vp"><svg id="svg" class="draw" xmlns="http://www.w3.org/2000/svg"><g fill="none">'+
+    drawing()+'</g></svg></div><p class="desk-hint">'+viewHint+'</p>');
+  const rows=m.pts.map(p=>{
+    const ed=cfg.edits[p.key]||{}, id='pipe-'+p.key;
+    const field=(k,a,label,ph)=>'<input aria-label="'+label+' т. '+p.n+'" id="'+id+'-'+k+'" data-point="'+p.key+'" data-value="'+k+
+      '" inputmode="decimal" placeholder="'+ph+'" value="'+esc(a)+'">';
+    return '<tr><td><b>'+p.n+'</b></td><td>'+field('h',ed.h,'H',fnum(p.H,3))+'</td>'+
+      '<td><select id="'+id+'-role" data-point="'+p.key+'" data-value="role" aria-label="Что снято в т. '+p.n+'">'+opts(I.pipeRoles,p.role)+'</select></td>'+
+      '<td>'+fnum(p.top,3)+'</td><td>'+field('ground',ed.ground,'Земля','—')+'</td>'+
+      '<td><button class="btn small" data-undo="'+p.key+'" aria-label="Вернуть исходные значения т. '+p.n+'" title="Сбросить правки точки"'+
+      (Object.keys(ed).length?'':' disabled')+'>↶</button></td></tr>';
+  }).join('');
+  const card='<div class="card-head"><h2>Характеристики трубы</h2></div>'+
+    '<div class="row"><button id="dxf" class="btn primary"'+(bad?' disabled':'')+'>'+(m.draft?'Черновик DXF':'Скачать DXF')+'</button>'+
+    '<button id="pipeExcel" class="btn"'+(bad?' disabled':'')+'>Ведомость Excel</button></div>'+
+    '<div class="two">'+input('label','Название')+input('material','Материал, марка')+'</div>'+
+    '<div class="two">'+input('count','Труб, шт.',true)+input('diameter','Наружный Ø, мм',true)+'</div>'+
+    '<label class="fld">Что снято (для всего участка)<select id="pipe-pattern" data-pipe="pattern">'+opts(I.pipePatterns,cfg.pattern)+'</select></label>'+
+    '<p class="hint">Смена схемы заменит типы H по всему участку. Для низа прибавляется наружный диаметр, для оси — половина диаметра.</p>'+
+    checkbox('marks','Подписать верх на плане')+checkbox('reverse','Развернуть профиль')+
+    checkbox('confirmed','Проверены характеристики и типы отметок')+
+    (warn.length?'<div class="issues">'+warn.map(t=>'<p class="issue">'+esc(t)+'</p>').join('')+'</div>':'')+
+    '<h3>Отметки по точкам, м</h3><p class="hint">Серым показана исходная H. Введите поправленную отметку целиком или очистите поле, чтобы вернуть исходную. Кнопка ↶ сбрасывает правки одной строки.</p>'+
+    '<div class="ptwrap"><table class="ptab pipeEdit"><thead><tr><th>№</th><th>H</th><th>Снято</th><th>Верх</th><th>Земля</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+    '<button class="btn small" id="pipeReset">Сбросить правки участка</button>';
+  $('#app').innerHTML=topBar()+'<div class="work"><aside class="side">'+side+'</aside><main class="desk">'+desk+
+    '</main><aside class="card pipeCard">'+card+'</aside></div>';
+  bindTop(); bindCommon(); bindView();
+  $('#pipeJump').onclick=()=>$('.pipeCard').scrollIntoView({block:'start'});
+  const refresh=(fit=false)=>{
+    clearTimeout(deb);
+    if(fit) S.view=null;
+    save(); compute(); render();
+  };
+  document.querySelectorAll('[data-run]').forEach(b=>b.onclick=()=>{S.set.pipeRun=keys[+b.dataset.run];refresh(true);});
+  function change(el) {
+    const {pipe,point,value}=el.dataset;
+    const v=el.type==='checkbox'?el.checked:el.value;
+    if(pipe) {
+      if(pipe==='pattern') for(const ed of Object.values(cfg.edits)) delete ed.role;
+      cfg[pipe]=v;
+    } else {
+      const row=cfg.edits[point] ||= {};
+      if(v==='') delete row[value]; else row[value]=v;
+    }
+    if(!['confirmed','marks','reverse'].includes(pipe)) cfg.confirmed=false;
+    save();
+    if(el.type==='checkbox'||el.tagName==='SELECT') refresh(true);
+    else { if(S.tab==='profile') S.view=null; later(); }
+  }
+  document.querySelectorAll('[data-pipe],[data-point]').forEach(el=>{
+    if(el.type==='checkbox'||el.tagName==='SELECT')el.onchange=()=>change(el);
+    else el.oninput=()=>change(el);
+  });
+  document.querySelectorAll('[data-undo]').forEach(b=>b.onclick=()=>{delete cfg.edits[b.dataset.undo];cfg.confirmed=false;refresh(true);});
+  $('#pipeReset').onclick=()=>{
+    if(!twice('reset'+keys[ci],'Нажмите ещё раз, чтобы вернуть исходные характеристики и отметки участка.'))return;
+    delete S.proj.pipeOptions[keys[ci]];refresh(true);
+  };
+  $('#pipeExcel').onclick=()=>{
+    clearTimeout(deb);save();compute();
+    if(S.res?.kind!=='pipe'||S.res.m.errors.length){render();return;}
+    download(I.catalogGnbXlsx(S.res.m),baseName()+' — труба '+first.n+'-'+last.n+'.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    render();
+  };
+}
+
 // ---------- ГНБ ----------
 function gnbField(id, lab, ph, wide) {
   const v = S.gnb[id] == null ? '' : String(S.gnb[id]);
@@ -649,9 +763,16 @@ function bindCommon() {
   document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; S.focus=null; S.view = null; render(); });
   document.querySelectorAll('[data-net]').forEach(b => b.onclick = () => { S.set.net = b.dataset.net; S.view = null; S.tab = 'plan'; save(); compute(); render(); });
   const d = $('#dxf'); if(d && S.res?.fit){d.disabled=true;d.textContent='Выдача только по факту';} if (d && !S.geo) { d.textContent = 'ИЧ (DXF) — нужна геоподоснова'; d.classList.remove('primary'); }
-  if (d) d.onclick = () => { clearTimeout(deb);save();compute(); if (!S.res) {render();return;} if (!S.geo) { toast('Сначала откройте геоподоснову (DXF МГГТ): ИЧ выдаётся только на ней.'); S.pickFor = 'geo'; pick('.dxf'); return; } if(S.res.kind==='line'){downloadLine(false);return;} if(!S.res.D.geoN){toast('Геоподоснова не попадает в окно ИЧ. Проверьте систему координат.');return;} if(S.res.fit){toast('Режим «Под проект» только для сравнения. Для выдачи выберите «По факту».');return;} download(I.toDXF(S.res.D), baseName() + (S.res.kind === 'gnb' && S.gnb.no ? ' — ГНБ ' + S.gnb.no : '') + ' — ИЧ.dxf', 'application/dxf'); toast('ИЧ сохранена: AutoCAD 2000 DXF.'); };
+  if (d) d.onclick = () => { clearTimeout(deb);save();compute(); if (!S.res) {render();return;} if (!S.geo) { toast('Сначала откройте геоподоснову (DXF МГГТ): ИЧ выдаётся только на ней.'); S.pickFor = 'geo'; pick('.dxf'); return; } if(S.res.kind==='pipe' && S.res.m.errors.length){render();toast(S.res.m.errors[0]);return;} if(S.res.kind==='line'){downloadLine(false);return;} if(!S.res.D.geoN){toast('Геоподоснова не попадает в окно ИЧ. Проверьте систему координат.');return;} if(S.res.fit){toast('Режим «Под проект» только для сравнения. Для выдачи выберите «По факту».');return;} download(I.toDXF(S.res.D), baseName() + (S.res.kind === 'gnb' && S.gnb.no ? ' — ГНБ ' + S.gnb.no : '') + (S.res.kind==='pipe' && S.res.m.draft ? ' — черновик.dxf' : ' — ИЧ.dxf'), 'application/dxf'); toast('ИЧ сохранена: AutoCAD 2000 DXF.'); };
 }
 function render() {
+  const oldCard=$('.pipeCard'), oldSide=oldCard && $('.side');
+  const top=oldCard?.scrollTop||0, sideTop=oldSide?.scrollTop||0;
+  if (S.parsed && S.res?.kind==='pipe') {
+    renderPipe();
+    if(oldCard) { $('.pipeCard').scrollTop=top; $('.side').scrollTop=sideTop; }
+    return;
+  }
   const app = $('#app');
   if (!S.parsed) { app.innerHTML = topBar() + emptyView(); bindTop(); bindEmpty(); return; }
   if (S.res && S.res.kind === 'line') { renderLine(); return; }
@@ -742,7 +863,7 @@ function reqItems() {
   const kind = S.res ? S.res.kind : null, o = S.obj, g = S.gnb, has = v => v != null && String(v).trim() !== '';
   const it = [
     { k:'want',ok:!!S.proj.rd,t:'Проект НО / ЭС в DXF',d:'Сверка трассы и опор в тех же координатах. Для контроля высот укажите реальные Z. Данные в метрах.',act:'projtop' },
-    { k: 'need', ok: !!S.parsed, t: 'Съёмка с кодами «Абриса»', d: 'DXF с блоками _block2 (атрибуты №, H, TXT) или .are / .pco. Коды: ТК — 476, 478, 47, 99, 4028; НО / ЭС — 491, 65, 4028 с составом труб (_2d110); ГНБ — 4028, глубина локатора в номере («2-1.36»), приямки без глубины.', act: 'open' },
+    { k: 'need', ok: !!S.parsed, t: 'Съёмка с кодами «Абриса»', d: 'DXF с блоками _block2 (атрибуты №, H, TXT) или .are / .pco. Коды: ТК — 476, 478, 47, 99, 4028; НО / ЭС — 491, 65, 4028 с составом труб (_2d110); Отдельная труба — 4028 и 4028.. с отметками H. ГНБ — 4028, глубина локатора в номере («2-1.36»), приямки без глубины.', act: 'open' },
     { k: 'need', ok: !!S.geo, t: 'Геоподоснова МГГТ (DXF)', d: 'Обязательна: её слои ложатся на ИЧ, без неё DXF не выдаётся. DWG сохраните в AutoCAD как DXF.', act: 'geotop' },
     { k: 'want', ok: !!S.pdf, t: 'Проект в PDF', d: 'Для сверки ИЧ с проектом — лист плана или профиля открывается рядом с чертежом.', act: 'projtop' },
     { k: 'want', ok: !!(S.spec && S.spec.text.trim()), t: 'Спецификация проекта', d: 'Строки с трубами и кабелями (вставить или DXF проекта): из неё берутся материал, SDR, ГОСТ трубы и марки кабелей.', act: 'projtop' }
@@ -953,10 +1074,11 @@ function showHelp() {
   v.innerHTML = '<div class="modal wide"><div class="modal-head"><h2>Справка</h2><button class="btn small" id="hx">Закрыть</button></div><div class="modal-body help">'
     + '<h3>Что делает программа</h3><p>Строит ИЧ по фактической съёмке. <a href="https://github.com/ritafeshchuk-wq/ICH/blob/main/docs/examples.md" target="_blank" rel="noopener noreferrer">Образцы чертежей по видам сетей ↗</a>. Сверяет съёмку с проектом и показывает, что расходится. Всё считается в браузере, файлы никуда не уходят.</p>'
     + '<h3>Сверка НО и ЭС</h3><p>Откройте съёмку, геоподоснову и через «РД (проект)» DXF в тех же координатах, в метрах. Проверьте слои осей и опор. Вкладка «Контроль» показывает отклонения съёмки от проекта и ИЧ от исходных выездов. В плане считается расстояние, по высоте — абсолютная разность для проверки и знаковая для отчёта. Рабочие допуски 60 и 10 см применяются отдельно по каждой величине. Нулевую Z плоского проекта не считаем высотной отметкой. Проверьте, что сравниваете одноимённые поверхности. Вкладка не заменяет проверку МГГТ.</p><p>Без пары — часть проекта ещё не снята или требуется уточнить привязку. Для нового этапа добавляйте съёмку в тот же объект. Старые номера пикетов сохраняются, при смене направления выполняется перенумерация. Рабочий ZIP содержит DXF каждого листа, каталог с высотами и CSV сверки.</p><h3>Сдача МГГТ</h3><p>Кнопка «Сдача МГГТ · PDF и ZIP» проверяет все листы и создаёт векторный PDF с каталогом и ведомостью. Перед сборкой архива укажите дату подачи, границы участка и документы. ЭП проверяйте отдельно. Отправки на портал нет.</p>'
+    + '<h3>Труба без глубин в номерах</h3><p>Для отдельного участка начните с 4028 и продолжайте кодом 4028.. В «Характеристиках трубы» проверьте наружный диаметр и типы H. Верх и низ вычисляются заново по исходным отметкам. Высоты земли можно ввести по точкам. Съёмки с глубинами локатора обрабатываются в режиме ГНБ.</p>'
     + '<h3>Какие сети</h3><p>Сеть определяется по кодам «Абриса». Сейчас ИЧ строится для <b>телефонной канализации</b> (план, профиль, ведомость колодцев, сверка с проектом) и для <b>кабеля НО / ЭС</b> (план с опорами, трубами и футлярами, ведомость участков). Для <b>закрытого перехода ГНБ</b> — профиль с таблицей, план с длинами, сечения 1-1 и 2-2 с кабелями, штамп, каталог (№, X, Y, H) и протокол бурения. Остальные сети — кабельная канализация, кабельная линия, водопровод, теплосеть, канализация, газопровод, водосток — распознаются и показываются слева; ИЧ для них добавим по образцам. Если в съёмке несколько сетей, выберите нужную слева.</p>'
     + '<h3>Какая нужна съёмка</h3><p>DXF с блоками точек <b>_block2</b> (атрибуты №, H, TXT) или полевой файл .are / .pco. Коды — по «Абрису»:</p>'
     + '<table class="sum"><tr><th>Код</th><th>Доп. код</th><th>Что это</th></tr><tr><td>476</td><td>_kks-2, _kks-3, _2,99x1,60</td><td>обечайка, центр колодца; тип или размер камеры</td></tr><tr><td>47</td><td>_np / _vp</td><td>низ / верх плиты</td></tr><tr><td>99</td><td></td><td>дно колодца</td></tr><tr><td>478</td><td>_1d110, _24d125</td><td>верх трубы; число и диаметр труб</td></tr><tr><td>4028</td><td>_1d325</td><td>верх футляра; участок — футляр, если оба конца 4028</td></tr><tr><td>4028 / 4028..</td><td>номер «2-1.36»</td><td>ГНБ: земля над трубой и глубина локатора до оси; без глубины — верх трубы в приямке</td></tr></table>'
-    + '<p>Связи: <b>..</b> — с предыдущей точкой, <b>..N</b> — с точкой N, <b>..,N</b> — с предыдущей и с N. Трубы должны начинаться и заканчиваться у колодцев (ближе 2 м от обечайки).</p>'
+    + '<p>Связи: <b>..</b> — с предыдущей точкой, <b>..N</b> — с точкой N, <b>..,N</b> — с предыдущей и с N. В ТК трубы должны начинаться и заканчиваться у колодцев (ближе 2 м от обечайки).</p>'
     + '<h3>Телефонная канализация · проект и предварительный просмотр</h3><p>Колодцы проекта сопоставляются со съёмкой по порядку вдоль трассы; направление хода выбирается по лучшему совпадению отметок (или задайте «Начало хода»). В режиме «под проект» значения, отличающиеся не больше допуска, берутся из проекта, остальные — по съёмке. Подгоняются обечайки, дно, горловина, верх трубы на входе и выходе, длины пролётов и футляров. План и промежуточные точки трубы остаются по съёмке. Выгрузка DXF выполняется в режиме «По факту».</p>'
     + '<p>Таблицы проектных значений сохраняются вместе с проектом ИЧ.</p>'
     + '<h3>Проекты ИЧ и несколько съёмок</h3><p>Когда вы открываете съёмку, создаётся <b>проект ИЧ</b> — он сохраняется в браузере сам вместе с геоподосновой, PDF, таблицами и данными объекта. Кнопка «Проекты» вверху показывает список сохранённых проектов.</p><p>Объект снят не весь — откройте проект позже и нажмите <b>«Добавить съёмку…»</b>: новые точки дополнят ИЧ. Номера в новой съёмке могут повторяться — на ИЧ они сдвигаются на 1000, 2000… Точки разных съёмок ближе 10 см (допуск меняется) считаются одной: трасса продолжается от переснятой точки. Одноимённая съёмка добавляется отдельным этапом, точные повторы пропускаются. Для замены выезда используйте ↻. Галочка временно выключает съёмку.</p><p>Кнопка «В файл» сохраняет проект файлом .ich.json — про запас и для другого компьютера (оси РД сохранятся, геоподоснову и PDF там откройте заново). Браузер может очистить данные сайта, поэтому важные проекты держите и в файле.</p>'

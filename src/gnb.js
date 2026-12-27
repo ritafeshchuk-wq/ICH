@@ -1,5 +1,4 @@
-/* ИЧ — закрытый переход методом ГНБ: профиль, план, сечения, штамп, каталог и протокол бурения.
-   Обучено по принятым ИЧ МГГТ 2692а-26 (ГНБ 6) и 3118а-26 (ГНБ 2), ТПУ «Домодедовская». */
+/* ИЧ — закрытый переход методом ГНБ: профиль, план, сечения, штамп, каталог и протокол бурения. */
 (function () {
 'use strict';
 const I = window.ICH, fnum = I.fnum, num = I.num, rnd = I.rnd;
@@ -339,7 +338,7 @@ function book(sheets, styles) {
     ['xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + names.map((n, i) => '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join('') + '<Relationship Id="rId99" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'],
     ['xl/styles.xml', styles]].concat(sheets.map((s, i) => ['xl/worksheets/sheet' + (i + 1) + '.xml', s[1]])));
 }
-// каталог ГНБ — как в 2692а-26: № точки, X, Y, H, «в.тр.»; X — север
+// Каталог ГНБ. № точки, X, Y, H, «в.тр.»; X — север
 function catalogGnbXlsx(m) {
   const styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="0.000"/><numFmt numFmtId="165" formatCode="0.00"/></numFmts>'
     + '<fonts count="1"><font><sz val="11"/><name val="Calibri"/><family val="2"/><charset val="204"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
@@ -350,12 +349,31 @@ function catalogGnbXlsx(m) {
     + '<xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf>'
     + '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf>'
     + '</cellXfs><cellStyles count="1"><cellStyle name="Обычный" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+  if (m.kind==='pipe') {
+    // Вариант того же каталога для прямой съёмки. Не подменяем принятой высотой исходную.
+    const fields = ['Точка','№ исход.','X, м','Y, м','H исход., м','H принято, м','Снято','Верх, м','Низ, м','Земля, м','Глубина, м','От начала, м'];
+    const widths=[10,11,15,15,14,16,10,13,13,13,14,16];
+    const label=(r,s)=>rowX(r,[cellX('A'+r,s,1)],22);
+    let data=label(1,(m.draft?'Предварительная ведомость':'Ведомость')+'   /   '+m.mark.replace(/Ø/g,'D'))+
+      label(2,'В плане '+fnum(m.Lplan)+' м     По профилю '+fnum(m.Lprof)+' м     X — север, Y — восток')+
+      rowX(3,fields.map((s,i)=>cellX(String.fromCharCode(65+i)+'3',s,1)),22);
+    m.pts.forEach((p,i)=>{
+      const r=i+4, vals=[p.n,p.original,p.y,p.x,p.H,p.h,I.pipeRoles[p.role],p.top,p.bottom,p.ground,p.depth,p.st];
+      data+=rowX(r,vals.map((v,j)=>cellX(String.fromCharCode(65+j)+r,typeof v==='number'?rnd(v,3):v,
+        j<2||j===6?4:2,typeof v==='number')),18);
+    });
+    const nr=m.pts.length+4;
+    data+=label(nr,'Пусто — нет данных. Глубина считается до верха трубы. Тип отметки относится к принятой H.');
+    const xml=sheetXml(widths,data,['A1:L1','A2:L2','A'+nr+':L'+nr],'')
+      .replace('orientation="portrait"','orientation="landscape"');
+    return book([['Труба',xml]],styles);
+  }
   let rows = rowX(1, [cellX('A1', 'Номер точки', 1), cellX('B1', 'Координаты', 1), cellX('C1', '', 1), cellX('D1', 'H', 1), cellX('E1', '', 1)])
     + rowX(2, [cellX('A2', '', 1), cellX('B2', 'X', 1), cellX('C2', 'Y', 1), cellX('D2', '', 1), cellX('E2', '', 1)]);
   m.pts.forEach((p, i) => { const r = i + 3; rows += rowX(r, [cellX('A' + r, p.k, 4, true), cellX('B' + r, rnd(p.y, 3), 2, true), cellX('C' + r, rnd(p.x, 3), 2, true), cellX('D' + r, rnd(p.top, 2), 3, true), cellX('E' + r, 'в.тр.', 4)]); });
   return book([['Лист1', sheetXml([14.33, 12.66, 12.66, 9.22, 8], rows, ['A1:A2', 'B1:C1', 'D1:E2'])]], styles);
 }
-// протокол бурения — как у АМС-Компании: Times New Roman 12, три колонки по 24 штанги
+// Протокол бурения. Times New Roman 12, три колонки по 24 штанги
 function protocolXlsx(m, g, rods) {
   const styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
     + '<fonts count="2"><font><sz val="12"/><name val="Times New Roman"/><family val="1"/><charset val="204"/></font><font><b/><sz val="12"/><name val="Times New Roman"/><family val="1"/><charset val="204"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'

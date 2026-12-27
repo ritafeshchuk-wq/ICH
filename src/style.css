@@ -127,3 +127,16 @@ svg.draw path{vector-effect:non-scaling-stroke}
 #submission summary{cursor:pointer;padding:7px 0}
 #submission [hidden]{display:none}
 @media(max-width:710px){.issue-grid,#submission .issue-log{grid-template-columns:1fr}#submission section,#submission header{padding:14px}#submission input:not([type=checkbox]),#submission select{font-size:16px}}
+
+/* Съёмка трубы по абсолютным отметкам */
+.pipeCard .two,.pipeCard .fld,.pipeCard input,.pipeCard select{min-width:0}
+.pipeCard .pipeEdit td{white-space:nowrap;padding:3px 2px;font-variant-numeric:tabular-nums}
+.pipeEdit input,.pipeEdit select{min-width:62px;padding:6px 3px;border:1px solid var(--line);border-radius:4px;background:white;font-size:13px;color:var(--ink)}
+.pipeEdit input::placeholder{color:var(--muted);opacity:1}
+.pipeEdit td:nth-child(4){color:var(--blue);font-size:12px}
+.pipeEdit .btn.small{padding:4px 6px}
+@media(max-width:720px){.pipeCard .fld input,.pipeCard select,.pipeCard .pipeEdit input{font-size:16px}.pipeCard .pipeEdit input{min-width:76px}}
+
+@media(min-width:1151px){.pipeJump{display:none}}
+svg.draw .pipePlan text{paint-order:stroke fill;stroke:white;stroke-width:.2;stroke-linejoin:round;font-weight:600}
+svg.draw .pipePlan polyline:first-child{stroke-width:2}
