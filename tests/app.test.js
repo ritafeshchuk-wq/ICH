@@ -592,3 +592,88 @@ test('Допкод при цифровом коде. Пересчёт по но�
   assert.equal(S.res.m.pts[1].top,9);
   assert.equal(S.res.cfg.diameter,'400');
 });
+
+const groundDxf=(...entities)=>[0,'SECTION',2,'ENTITIES',...entities.flat(),0,'ENDSEC',0,'EOF'].join('\n');
+const spot=(x,y,H,layer='Рельеф')=>[0,'POINT',8,layer,10,x,20,y,30,H];
+const label=(x,y,H,layer='Рельеф')=>[0,'TEXT',8,layer,10,x,20,y,40,.25,1,H];
+test('Земля из DXF. Интерполяция плоскости, расстояние, край, разные слои и пропуски',()=>{
+  const {I}=app();
+  const G=I.readGeo(groundDxf(spot(0,0,10),spot(10,0,12),spot(0,10,14),spot(2,2,100,'Люки'),spot(3,3,0)));
+  const points=[{x:2,y:2},{x:0,y:0},{x:5,y:5},{x:8,y:8}];
+  const a=I.terrainFor(G,points,{});
+  assert.equal(a.count,3);
+  assert.equal(a.values[0].H,11.2);
+  assert.equal(a.values[0].anchors.length,3);
+  assert.equal(a.values[1].H,10);
+  assert.equal(a.values[1].distance,0);
+  assert.equal(a.values[2].H,13);
+  assert.equal(a.values[2].anchors.length,2);
+  assert.equal(a.values[3].H,undefined);
+  assert.match(I.terrainFor(G,points,{terrainRadius:5}).values[0].reason,/дальше/);
+  assert.equal(I.terrainFor(G,points,{terrainLayer:'Люки'}).values[0].H,100);
+  assert.ok(I.terrainFor(G,points,{terrainRadius:'-5'}).warning);
+  assert.equal(I.terrainFor(G,points,{terrainLayer:'Нет слоя'}).count,0);
+});
+test('Земля из DXF. Подпись относится к знаку, спорная пара исключается, источник без знаков помечается',()=>{
+  const {I}=app(), l='План$0$Горизонтали', points=[{x:1,y:0},{x:5,y:0}];
+  const G=I.readGeo(groundDxf(spot(1,0,0,l),label(1.1,0,'14,23',l),spot(5,0,0,l),
+    label(5.1,0,'13.4',l),label(5.1,-.4,'13.9',l),label(1,0,'25.43','Водопровод')));
+  const t=I.terrainFor(G,points,{});
+  assert.equal(t.count,1);assert.equal(t.conflicts,1);
+  assert.equal(t.values[0].H,14.23);assert.equal(t.values[0].anchors[0].x,1);
+  assert.match(t.values[1].reason,/противоречивые/);
+  const text=I.readGeo(groundDxf(label(1,0,'23.60')));
+  assert.match(I.groundSource({autoGround:I.terrainFor(text,points,{}).values[0]}),/подписям/);
+});
+test('ГНБ от трубы. Пространственная длина, остаток, уклоны, разворот и блокировка неверного протокола',()=>{
+  const {I}=app(), run=[{x:0,y:0,n:1,H:8},{x:3,y:0,n:2,H:4}];
+  const G=I.readGeo(groundDxf(spot(0,0,12),spot(3,0,11)));
+  const model=opts=>I.buildPipe(run,{pattern:'axis',terrainGnb:true,diameter:200,rod:'2,5',...opts},G);
+  const m=model();
+  assert.equal(m.Lprof,5);
+  assert.equal(m.bore.rows.length,2);assert.equal(m.bore.rows[1].partial,false);
+  const z=m.bore.rows[0];
+  assert.equal(z.st,1.5);assert.equal(z.ground,11.5);assert.equal(z.depth,5.5);
+  assert.equal(I.rnd(z.slope),-133.33);
+  const rev=model({reverse:true,rod:3}).bore.rows;
+  assert.equal(rev[1].length,2);assert.equal(rev[1].partial,true);
+  assert.equal(rev[1].depth,4);assert.equal(I.rnd(rev[1].slope),133.33);
+  for(const opts of [{rod:'0'},{rod:'x'},{diameter:0},{edits:{0:{ground:'ошибка'}}},{edits:{0:{ground:7}}}]){
+    const bad=model(opts);
+    assert.ok(bad.bore.message);assert.throws(()=>I.terrainWorkbook(bad));
+  }
+});
+test('ГНБ от трубы. Смена подосновы, ручная земля, сброс, Excel и DXF из сборки',()=>{
+  const {api,I,S,nodes,root,window,document}=app(), raw=pipeSurvey(), old=JSON.stringify(raw);
+  const edit={dataset:{point:'1',value:'ground'},value:'14,36',type:'text'};
+  document.querySelectorAll=s=>s==='[data-pipe],[data-point]'?[edit]:[];
+  api.addSurvey('pipe.dxf',raw);
+  assert.equal(S.res.m.terrain,null);
+  nodes.get('boreMode').onclick();
+  assert.equal(S.res.m.missing,4);assert.equal(S.res.m.bore.rows.length,0);
+  assert.match(root.html,/id="boreExcel"[^>]+disabled/);
+  const load=h=>api.loadGeo('geo.dxf',groundDxf(spot(98,198,h),spot(119,198,h),spot(98,217,h),spot(119,217,h)));
+  load(13);
+  const {m,D}=S.res;
+  assert.equal(S.tab,'profile');assert.equal(m.missing,0);
+  assert.equal(I.rnd(m.pts[1].depth),3.8);assert.equal(I.rnd(m.pts[1].axisDepth),3.9);
+  assert.equal(I.rnd(m.pts[1].bottomDepth),4);
+  assert.equal(m.pts[1].gmark,'Р');assert.ok(S.view[0]+S.view[2]>D.box.profile[2]);
+  assert.match(I.decode(I.toDXF(D),true),/Глубина до оси/);
+  edit.oninput();api.compute();api.render();
+  assert.equal(S.res.m.pts[1].ground,14.36);assert.equal(S.res.m.pts[1].gmark,'В');
+  S.res.cfg.confirmed=true;load(12);
+  assert.equal(S.res.m.pts[1].ground,14.36);
+  assert.equal(S.res.cfg.confirmed,false);assert.equal(S.res.m.pts[2].ground,12);
+  nodes.get('boreExcel').onclick();
+  const xml=Buffer.from(window.saved.bytes).toString('utf8');
+  assert.match(xml,/name="Протокол"/);assert.match(xml,/name="Опорные пикеты"/);
+  assert.match(xml,/Заменено вручную/);assert.match(xml,/r="J6"[^>]*><v>14.36</);
+  assert.doesNotMatch(xml,/NaN|undefined|Infinity/);
+  edit.value='';edit.oninput();api.compute();api.render();
+  assert.equal(S.res.m.pts[1].ground,12);
+  nodes.get('boreMode').onclick();
+  assert.equal(S.res.m.missing,4);
+  assert.equal(S.res.m.bore,undefined);
+  assert.equal(JSON.stringify(raw),old);
+});

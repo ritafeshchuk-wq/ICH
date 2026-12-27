@@ -46,7 +46,7 @@ function pipeDefaults(run) {
 }
 const value = x => /^[-+]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(String(x).trim()) ? I.num(x) : null;
 const clean = s => String(s || '').replace(/[\r\n\t]+/g,' ').trim();
-function buildPipe(run, options = {}) {
+function buildPipe(run, options = {}, geo = null) {
   const cfg = {...pipeDefaults(run), ...options}, errors = [], warn = [];
   const count = value(cfg.count), mm = value(cfg.diameter), d = mm/1000;
   if (!Number.isSafeInteger(count) || count<1) errors.push('Число труб должно быть целым и положительным.');
@@ -54,12 +54,15 @@ function buildPipe(run, options = {}) {
   if (cfg.conflict && !cfg.confirmed) warn.push('В кодах разный состав труб. Уточните характеристики участка.');
   if (run.length < 2) errors.push('Для профиля нужны минимум две связанные точки. Проверьте продолжение 4028..');
   if (!Object.hasOwn(patterns,cfg.pattern)) errors.push('Выберите схему отметок.');
+  const terrain=cfg.terrainGnb?I.terrainFor(geo,run,cfg):null;
+  if(terrain?.warning)warn.push(terrain.warning);
   const pts = run.map((p,i) => {
     const key = String(i), edit = cfg.edits?.[key] || {};
     const fromEnd=i===0 || i===run.length-1 ? 'top':'bottom';
     const role = edit.role || (cfg.pattern==='codes' ? p.heightRole||fromEnd : cfg.pattern==='ends'?fromEnd:cfg.pattern);
     const h = edit.h == null || edit.h === '' ? p.H : value(edit.h);
-    const ground = value(edit.ground);
+    const autoGround=terrain?.values[i], manualGround=!!String(edit.ground??'').trim();
+    const ground=manualGround?value(edit.ground):autoGround?.H??null;
     if (!Number.isFinite(h)) errors.push('Проверьте H в т. ' + p.n + '.');
     if (!Object.hasOwn(roles,role)) errors.push('Уточните тип H в т. ' + p.n + '.');
     if (ground == null && String(edit.ground ?? '').trim()) errors.push('Проверьте землю в т. ' + p.n + '.');
@@ -67,7 +70,10 @@ function buildPipe(run, options = {}) {
     const bottom = top == null ? null : top-d;
     const depth = ground==null || top==null ? null : ground-top;
     if (depth < -1e-8) warn.push('Точка ' + p.n + ' выше земли. Проверьте отметки.');
-    return {...p, key, role, h, top, bottom, ground, depth, k: p.n, original: pointId(p)};
+    const axis=top==null?null:top-d/2;
+    return {...p,key,role,h,top,bottom,axis,ground,depth,autoGround,manualGround,
+      axisDepth:depth==null?null:depth+d/2, bottomDepth:depth==null?null:depth+d,
+      gmark:ground==null?'':manualGround?'В':'Р',k:p.n,original:pointId(p)};
   });
   if (cfg.reverse) pts.reverse();
   let Lplan=0, Lprof=0;
@@ -84,9 +90,18 @@ function buildPipe(run, options = {}) {
   const missing = pts.filter(p => p.ground==null).length;
   if (missing) warn.push('Без отметок земли — '+missing+' из '+pts.length+'. В этих точках глубина не вычислена.');
   if (!cfg.confirmed) warn.push('Проверьте диаметр и типы отметок. Пока это предварительный расчёт.');
-  const mark = [clean(cfg.label)||'Труба', count+' × Ø'+mm+' мм', clean(cfg.material)].filter(Boolean).join('  ');
-  return {kind:'pipe',cfg,pts,mark,segs,Lplan,Lprof,errors,warn,missing,
+  if(terrain){
+    const auto=pts.filter(p=>p.gmark==='Р');
+    const far=auto.filter(p=>p.autoGround.distance>15);
+    if(far.length)warn.push('Опорные пикеты дальше 15 м для т. '+far.map(p=>p.n).join(', ')+'. Проверьте землю в ведомости.');
+    if(auto.some(p=>p.autoGround.anchors.some(a=>a.byText)))warn.push('Есть отметки по месту подписи без знака пикета. Проверьте их положение.');
+    if(terrain.conflicts)warn.push('Исключено неоднозначных пикетов подосновы — '+terrain.conflicts+'.');
+  }
+  const mark = [terrain?'ГНБ':'',clean(cfg.label)||'Труба', count+' × Ø'+mm+' мм', clean(cfg.material)].filter(Boolean).join('  ');
+  const model={kind:'pipe',cfg,pts,mark,segs,Lplan,Lprof,errors,warn,missing,terrain,
     draft: !cfg.confirmed || missing>0 || errors.length>0 || pts.some(p => p.depth < -1e-8)};
+  if(terrain)model.bore=I.calculateBore(model);
+  return model;
 }
 
 const layers = {plan:'ИЧ_Труба', numbers:'ИЧ_Номера', marks:'ИЧ_Отметки', dim:'ИЧ_Длины',
@@ -145,7 +160,7 @@ function drawPipe(D,m) {
   const X=p=>x0+p.st*scale, Y=h=>y0+(h-low)*scale;
   const left=x0-55, right=X(P.at(-1)), top=Y(high), mid=(left+right)/2;
   const txt=(t,x,y,size=1.5,col=7,align=1,angle=0)=>D.text(L.table,t,x,y,size,angle,align,col);
-  txt('Продольный профиль   /   т. '+P[0].n+' – '+P.at(-1).n,mid,top+14,2.4,5);
+  txt((m.terrain?'ГНБ · Расчётный профиль':'Продольный профиль')+'   /   т. '+P[0].n+' – '+P.at(-1).n,mid,top+14,2.4,5);
   txt(m.mark,mid,top+9.5,1.8);
   txt('В плане '+fmt(m.Lplan)+' м     По профилю '+fmt(m.Lprof)+' м',mid,top+5.4,1.6);
   txt('М гор. и верт. 1:100',left,y0+7,1.4,7,0);
@@ -158,7 +173,9 @@ function drawPipe(D,m) {
   }
   const rows=[['Земля, м',p=>p.ground],['Верх трубы, м',p=>p.top],['Низ трубы, м',p=>p.bottom],
     ['Глубина до верха, м',p=>p.depth],['Длина в плане, м'],['Уклон, промилле'],['Длина по профилю, м'],['Номер точки']];
-  const rh=10, rowY=i=>y0-rh*(i+.5), base=y0-rh*rows.length;
+  if(m.terrain)rows.splice(4,0,['Глубина до оси, м',p=>p.axisDepth],['Глубина до низа, м',p=>p.bottomDepth]);
+  const values=rows.length-4;
+  const rh=m.terrain?13:10, rowY=i=>y0-rh*(i+.5), base=y0-rh*rows.length;
   for(let i=0;i<=rows.length;i++) D.line(L.table,left,y0-rh*i,right,y0-rh*i,7);
   D.line(L.table,left,base,left,y0,7);
   rows.forEach(([label],i)=>txt(label,left+2,rowY(i),1.65,7,0));
@@ -166,8 +183,11 @@ function drawPipe(D,m) {
     const x=X(p);
     D.line(L.grid,x,y0,x,top,8);
     D.line(L.table,x,y0,x,base,7);
-    rows.slice(0,4).forEach(([,read],j)=>txt(fmt(read(p)),x-1.45,rowY(j),1.45,j===1?1:7,1,90));
-    txt(p.n,x-1.6,rowY(7),1.5,5);
+    rows.slice(0,values).forEach(([,read],j)=>{
+      const marker=m.terrain && (j===0||j>=3)?p.gmark:'';
+      txt(fmt(read(p),m.terrain?3:2)+marker,x-1.45,rowY(j),1.45,j===1?1:7,1,90);
+    });
+    txt(p.n,x-1.6,rowY(values+3),1.5,5);
     if(p.ground!=null) {
       D.circle(L.ground,x,Y(p.ground),.33,3);
       if(i && P[i-1].ground!=null) D.line(L.ground,X(P[i-1]),Y(P[i-1].ground),x,Y(p.ground),3);
@@ -177,9 +197,13 @@ function drawPipe(D,m) {
   for (const k of ['top','bottom']) D.poly(L.pipe,P.map(p=>[X(p),Y(p[k])]),1);
   m.segs.forEach(s=>{
     const x=(X(s.a)+X(s.b))/2;
-    [fmt(s.L),fmt(s.slope*1000,1),fmt(s.len)].forEach((t,j)=>txt(t,x,rowY(j+4),1.45,7,1,s.L<1.6?90:0));
+    [fmt(s.L),fmt(s.slope*1000,1),fmt(s.len)].forEach((t,j)=>txt(t,x,rowY(j+values),1.45,7,1,s.L<1.6?90:0));
   });
   let y=base;
+  if(m.terrain){
+    txt('Р — земля по геоподоснове. В — ввод вручную. Глубины расчётные.',left,y-=4,1.5,7,0);
+    txt('Сверить с полевыми данными и журналом бурения.',left,y-=4,1.5,1,0);
+  }
   if(m.draft) txt('Предварительный чертёж. Проверьте исходные данные.',left,y-=4,1.6,1,0);
   if(m.missing) txt('Прочерк означает отсутствие данных о земле и глубине.',left,y-=4,1.5,7,0);
   if(m.cfg.marks) txt('На плане подписан верх трубы. Отметки в метрах.',left,y-=4,1.5,7,0);

@@ -163,3 +163,14 @@ svg.draw .pipePlan polyline:first-child{stroke-width:2}
 .codeRows{max-height:245px;overflow:auto;font-size:12px}
 .codeRows p{margin:0;padding:5px 0;border-bottom:1px solid var(--line)}
 @media(max-width:620px){.codeEdit{grid-template-columns:1fr 1fr auto;gap:0 6px;border-bottom:1px solid var(--line)}.codeEdit label:nth-child(3){grid-column:1/3}.codeEdit button{grid-column:3;grid-row:1}#codesDialog input,#codesDialog select{font-size:16px}.codeFoot{padding:9px 12px}.codeFoot .fine{font-size:11px}}
+
+/* ГНБ по абсолютным отметкам */
+.boreMode{width:100%;margin:0 0 10px;padding:10px 6px}
+.terrainPanel{margin:12px 0;padding:12px;border:1px solid #a3cec7;background:#eff8f6;border-radius:8px;overflow-wrap:anywhere}
+.terrainPanel h3{margin:0 0 5px}
+.terrainPanel .fld,.terrainPanel select{min-width:0;max-width:100%}
+.terrainPanel .two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.groundCounts{margin:5px 0 10px;font-size:12px;color:#125c59}
+.terrainPanel .btn.primary{background:#125c59;border-color:#125c59;width:100%}
+.gSource{display:block;color:#125c59;font-size:10px;text-align:center}
+.rvwrap details summary{cursor:pointer;color:#125c59}

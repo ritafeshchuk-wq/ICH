@@ -429,5 +429,68 @@ function protocolXlsx(m, g, rods) {
   return book(sheets, styles);
 }
 
-Object.assign(I, { GNB_DEFAULT, gnbChains, buildGnb, drillRods, drawGnb, catalogGnbXlsx, protocolXlsx, parseCover, parseCross, parseCables, gnbPipeMark: pipeMark });
+// ГНБ из съёмки трубы. Восстановить оборудование, фактические проходы и
+// показания локатора по профилю нельзя. Для расчёта отдельная форма.
+function terrainWorkbook(m,withProtocol=true){
+  if(!m.terrain || m.errors.length)throw Error('Проверьте параметры трубы.');
+  if(withProtocol && m.bore.message)throw Error(m.bore.message);
+  const fonts=[['162E41',10,false],['FFFFFF',14,true],['FFFFFF',10,true],['125C59',10,true],['934311',10,true]];
+  const fills=['17334A','126662','E5F4F1','FFF1E0','EFF4F8','FFFFFF'];
+  const styles='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'+
+    '<numFmts count="2"><numFmt numFmtId="164" formatCode="0.000"/><numFmt numFmtId="165" formatCode="+0.00;-0.00;0.00"/></numFmts>'+
+    '<fonts count="5">'+fonts.map(([color,sz,bold])=>'<font>'+(bold?'<b/>':'')+'<sz val="'+sz+'"/><color rgb="FF'+color+'"/><name val="Calibri"/></font>').join('')+'</fonts>'+
+    '<fills count="8"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'+
+    fills.map(color=>'<fill><patternFill patternType="solid"><fgColor rgb="FF'+color+'"/><bgColor indexed="64"/></patternFill></fill>').join('')+'</fills>'+
+    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'+
+    '<cellXfs count="13">'+[[0,0],[1,2],[2,3],[3,4],[4,5],[0,6],[0,7],[0,6,164],[0,7,164],[0,6,165],[0,7,165],[3,4,164],[4,5,164]].map(([font,fill,fmt=0],i)=>
+      '<xf numFmtId="'+fmt+'" fontId="'+font+'" fillId="'+fill+'" borderId="0" xfId="0" applyFont="1" applyFill="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="'+([1,3,4].includes(i)?'left':'center')+'" vertical="center" wrapText="1"/></xf>').join('')+
+    '</cellXfs><cellStyles count="1"><cellStyle name="Обычный" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+  const sheets=[], P=m.pts, r=m.bore, col=i=>String.fromCharCode(65+i);
+  function sheet(name,title,info,notice,widths,headers,rows,decimals,emphasis=[],slope=-1){
+    const merges=[];let xml='';
+    for(const [i,s] of [title,info,notice].entries()){
+      merges.push('A'+(i+1)+':'+col(widths.length-1)+(i+1));
+      xml+=rowX(i+1,[cellX('A'+(i+1),'  '+s,[1,3,4][i])],i===0?29:31);
+    }
+    xml+=rowX(4,headers.map((s,i)=>cellX(col(i)+'4',s,2)),34);
+    rows.forEach((row,i)=>{
+      xml+=rowX(i+5,row.map((v,j)=>{
+        const numeric=typeof v==='number' && Number.isFinite(v);
+        const far=name==='Опорные пикеты' && j===5 && v>15;
+        const style=far?12:emphasis.includes(j)?11:(j===slope?9:decimals.includes(j)?7:5)+i%2;
+        return cellX(col(j)+(i+5),numeric?rnd(v,j===slope?2:name==='Опорные пикеты' && j===6?8:3):v,style,numeric);
+      }),name==='Опорные пикеты'?32:24);
+    });
+    const data=sheetXml(widths,xml,merges,'',rows.length<=28?1:0)
+      .replace('<cols>','<sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane xSplit="1" ySplit="4" topLeftCell="B5" activePane="bottomRight" state="frozen"/></sheetView></sheetViews><cols>')
+      .replace('orientation="portrait"','orientation="landscape"');
+    sheets.push([name,data]);
+  }
+  const route='Точки '+P[0].n+' → '+P.at(-1).n+'   /   '+m.mark+'   /   В плане '+fnum(m.Lplan,3)+' м   /   По профилю '+fnum(m.Lprof,3)+' м';
+  const notice=(m.draft?'Предварительно. ':'')+'Глубины рассчитаны по профилю. Сверьте с полевыми отметками и журналом бурения.';
+  if(withProtocol)sheet('Протокол','ГНБ  /  Расчётный протокол по профилю',route,
+    notice+' Штанга '+fnum(r.rod,3)+' м. Отсчёт от т. '+P[0].n+'.',
+    [10,13,13,14,15,14,14,13,15,17],
+    ['№','От, м по оси','До, м по оси','Интервал, м','По плану от входа, м','Земля, м','Ось, м','Уклон, %','Глубина до оси, см','Участок'],
+    r.rows.map(z=>[z.k,z.s-z.length,z.s,z.length,z.st,z.ground,z.axis,z.slope,rnd(z.depth*100,1),z.partial?'Остаток':'Полный']),
+    [1,2,3,4,5,6],[8],7);
+  sheet('Профиль','ГНБ  /  Ведомость отметок и глубин, м',route,notice+' Р — по геоподоснове, В — вручную. Пустая ячейка означает отсутствие данных.',
+    [9,11,12,12,10,12,12,12,12,12,12,12,12,12,10],
+    ['№','По плану','H из файла','H принято','Снято','Верх','Ось','Низ','Земля авто','Земля принято','До верха','До оси','До низа','Источник земли','№ исход.'],
+    P.map(p=>[p.n,p.st,p.H,p.h,I.pipeRoles[p.role],p.top,p.axis,p.bottom,p.autoGround?.H,p.ground,p.depth,p.axisDepth,p.bottomDepth,p.gmark,p.original]),
+    [1,2,3,5,6,7,8,9,10,11,12],[9,10,11,12]);
+  const refs=[];
+  for(const p of P){
+    const a=p.autoGround;
+    if(!a?.anchors?.length){refs.push([p.n,'','','','','','','',I.groundSource(p)]);continue;}
+    a.anchors.forEach((q,j)=>refs.push([p.n,q.block?.split(/[|$]/).at(-1)||(q.byText?'Подпись':'Точка'),q.y,q.x,q.H,Math.hypot(q.x-p.x,q.y-p.y),a.weights[j],q.l,p.manualGround?'Заменено вручную':'Расчёт']));
+  }
+  sheet('Опорные пикеты','ГНБ  /  Источники расчёта земли',
+    'Интерполяция внутри треугольника. Сумма произведений отметок на веса даёт высоту земли. X — север, Y — восток.',
+    'Веса показаны с округлением. Проверьте дальние пикеты и смещённые подписи. При ручной правке в расчёт идёт введённая высота.',
+    [10,19,17,17,14,15,12,38,21],['Точка','Пикет','X, м','Y, м','Отметка, м','До точки, м','Вес','Слой подосновы','Применение'],refs,[2,3,4,5,6]);
+  return book(sheets,styles);
+}
+
+Object.assign(I, { terrainWorkbook, GNB_DEFAULT, gnbChains, buildGnb, drillRods, drawGnb, catalogGnbXlsx, protocolXlsx, parseCover, parseCross, parseCables, gnbPipeMark: pipeMark });
 })();
