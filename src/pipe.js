@@ -3,7 +3,7 @@
 'use strict';
 const I = window.ICH, fmt = I.fnum;
 const roles = { top: 'верх', bottom: 'низ', axis: 'ось' };
-const patterns = { ends: 'Концы — верх, внутри — низ', top: 'Везде верх', bottom: 'Везде низ', axis: 'Везде ось' };
+const patterns = { codes:'Из допкодов, иначе по концам', ends: 'Концы — верх, внутри — низ', top: 'Везде верх', bottom: 'Везде низ', axis: 'Везде ось' };
 const session = p => p.ses ?? p.s ?? 0;
 const pointId = p => p.n0 ?? p.n;
 
@@ -38,9 +38,11 @@ function pipeKey(run, fileId) {
 function pipeDefaults(run) {
   const specs = run.map(p => I.compOf(p.suf)).filter(Boolean);
   const same = specs.length && specs.every(s => s.t === specs[0].t);
-  return { count: same ? specs[0].n : 1, diameter: same ? specs[0].d : 200,
-    label: 'Труба', material: '', pattern: 'ends', reverse: false, confirmed: false, marks: true,
-    edits: {}, conflict: specs.length>0 && !same };
+  const mats = [...new Set(run.map(p=>p.material).filter(Boolean))];
+  const counts = [...new Set(run.map(p=>p.pipeCount).filter(Boolean))];
+  return { count: same ? specs[0].n : counts.length===1 ? counts[0] : 1, diameter: same ? specs[0].d : 200,
+    label: 'Труба', material: mats.length===1?mats[0]:'', pattern: run.some(p=>p.heightRole)?'codes':'ends', reverse: false, confirmed: false, marks: true,
+    edits: {}, conflict: (specs.length>0 && !same) || mats.length>1 || counts.length>1 };
 }
 const value = x => /^[-+]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(String(x).trim()) ? I.num(x) : null;
 const clean = s => String(s || '').replace(/[\r\n\t]+/g,' ').trim();
@@ -54,7 +56,8 @@ function buildPipe(run, options = {}) {
   if (!Object.hasOwn(patterns,cfg.pattern)) errors.push('Выберите схему отметок.');
   const pts = run.map((p,i) => {
     const key = String(i), edit = cfg.edits?.[key] || {};
-    const role = edit.role || (cfg.pattern === 'ends' ? (i===0 || i===run.length-1 ? 'top':'bottom') : cfg.pattern);
+    const fromEnd=i===0 || i===run.length-1 ? 'top':'bottom';
+    const role = edit.role || (cfg.pattern==='codes' ? p.heightRole||fromEnd : cfg.pattern==='ends'?fromEnd:cfg.pattern);
     const h = edit.h == null || edit.h === '' ? p.H : value(edit.h);
     const ground = value(edit.ground);
     if (!Number.isFinite(h)) errors.push('Проверьте H в т. ' + p.n + '.');

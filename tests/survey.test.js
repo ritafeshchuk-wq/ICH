@@ -214,3 +214,55 @@ test('Три выезда и вложенные участки. Ручная с�
   assert.equal(m.edges.filter(e => e.manual).length, 1);
   assert.equal(m.edges.length, 6);
 });
+
+test('Справочник. Все полевые сокращения и варианты читаются без кода МГГТ',()=>{
+  for (const [key,aliases] of I.FIELD_CODES) for (const txt of [key,...aliases.split(',')]) {
+    const {pts,skipped} = I.parsePoints([point(1,0,txt)]);
+    assert.equal(skipped.length,0,txt);
+    assert.ok(pts[0].extra,txt);
+    assert.deepEqual(pts[0].unparsed,[],txt);
+    assert.ok(pts[0].labels.length,txt);
+  }
+  for(const txt of ['1в.т.200','1 В.Т. 200 мм','1_втр_200','4028.._1в.т.200','.._1в.тр.200','1втр200..1']){
+    const p=I.parsePoints([point(5,0,txt)]).pts[0];
+    assert.deepEqual([p.txt,p.code,p.heightRole,p.suf],[txt,'4028','top','1d200']);
+  }
+  for(const txt of ['2х110','2×110','2d110','2д110','2_д110','2тр110','110х2','.._2х110']){
+    assert.equal(I.parsePoints([point(5,0,txt)]).pts[0].suf,'2d110',txt);
+  }
+});
+test('Связи по номерам только для допкодов без разрывов внутри одного выезда',()=>{
+  const fields=['нач','1в.т.200','кон','низ','сущ','низ','?','верх'];
+  const raw=fields.map((txt,i)=>point(i+1,i,txt)).concat(point(10,9,'ось'),point(11,10,'верх',1));
+  const parsed=I.parsePoints(raw);
+  assert.deepEqual(parsed.pts.filter(p=>p.autoLink).map(p=>p.n0),[2,3]);
+  assert.equal(parsed.rejected[0].num,'7');
+  assert.equal(I.parsePoints(raw,[{links:'explicit'}]).pts.some(p=>p.link),false);
+  assert.equal(I.parsePoints(raw,[{mode:'numeric'},{mode:'numeric'}]).pts.length,0);
+  const partly=['4028','.._1н.т.200','1в.т.200','4028'].map((txt,i)=>point(i+1,i,txt));
+  assert.deepEqual(I.parsePoints(partly).pts.map(p=>p.link),[null,'..',null,null]);
+  assert.deepEqual(I.parsePoints(partly,[{links:'number'}]).pts.map(p=>p.link),[null,'..','..',null]);
+  assert.equal(I.parsePoints([point(1,0,'4028_сущ')]).pts[0].code,'799');
+  assert.equal(I.parsePoints([point(1,0,'99_земля')]).pts[0].code,'799');
+});
+test('Сеть по соседним кодам, ручной выбор и приоритет кодов МГГТ',()=>{
+  const raw=['оп','1д63','пов','оп'].map((txt,i)=>point(i+1,i,txt));
+  assert.equal(length(line(raw)),3);
+  assert.deepEqual(I.parsePoints(raw).pts.map(p=>p.code),['65','491','491','65']);
+  const mixed=[point(1,0,'200'),point(2,1,'478'),point(3,2,'4028')];
+  assert.deepEqual(I.parsePoints(mixed).pts.map(p=>p.code),['200','478','4028']);
+  assert.deepEqual(I.parsePoints(mixed,[{diameters:true,mode:'no'}]).pts.map(p=>p.code),['491','478','4028']);
+  const tk=[point(1,0,'ККСр-3'),point(2,1,'2н.т.110'),point(3,8,'2в.т.110'),point(4,9,'ККС-4')];
+  const result=I.build(I.parsePoints(tk).pts);
+  assert.deepEqual(result.order.map(w=>w.type),['ККС-3','ККС-4']);
+  const span=result.route[0];
+  assert.deepEqual([span.n,span.d],[2,110]);
+  assert.deepEqual(span.pts.map(p=>p.top),[135.11,135]);
+});
+test('Числа-промеры только между явными концами ГНБ. Неоднозначные высоты отклоняются',()=>{
+  const raw=['2_втр_гнб','1,25','1.45','2_vtr_gnb'].map((txt,i)=>point(i+1,i,txt));
+  assert.deepEqual(I.parsePoints(raw).pts.map(p=>[p.code,p.dep]),[['4028',null],['4028',1.25],['4028',1.45],['4028',null]]);
+  assert.equal(I.parsePoints(raw.slice(0,3)).rejected.length,2);
+  assert.equal(I.parsePoints([point(1,0,'верх_низ')]).rejected.length,1);
+  assert.equal(I.parsePoints([point(1,0,'491.._бо')]).pts[0].H,null);
+});

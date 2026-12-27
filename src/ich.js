@@ -4,7 +4,7 @@
 'use strict';
 
 // ---------------- справочники ----------------
-const WELL_TYPES = { 'kks-2': ['ККСр-2', 1.35, 1.07], 'kks-3': ['ККС-3', 1.95, 1.16] };
+const WELL_TYPES = { 'kks-1':['ККС-1',1.35,1.03], 'kks-4':['ККС-4',2.39,1.30], 'kks-5':['ККС-5',3.03,1.56], 'kks-2': ['ККСр-2', 1.35, 1.07], 'kks-3': ['ККС-3', 1.95, 1.16] };
 const PIPE_MARK = d => 'Труба ПНД ПЭ 80 SDR 13,6 d=' + d + 'мм';
 const CASING_WALL = { 325: 0.007, 273: 0.007, 820: 0.010 };
 const R_WELL = 2.0, KX = 2.0, KY = 10.0;
@@ -72,23 +72,286 @@ function readARE(text) {   // .are / .pco: 5 — номер, 4 — код, 37 �
   });
   return pts;
 }
-const CODE_RE = /^(\d+)(\.\.[\d,]*)?(?:_(.*))?$/;
-function parsePoints(raw) {
-  const out = [], skipped = [], same = new Set(); let dups = 0, prevKey, gap = false;
-  const isLine = raw.some(p => /^491(?:[._]|$)/.test(String(p.txt).trim()));
-  raw.forEach(p => {
-    const t = String(p.txt || '').replace(/[хХ]/g, 'x').replace(/\s+/g, ''), m = CODE_RE.exec(t);
+// Поле TXT может содержать рабочий код со связями, только пояснения
+// или оба варианта в одном выезде. Исходный TXT хранится без переписывания.
+const compactCode = v => String(v ?? '').trim().toLowerCase().replace(/\s+/g,'').replace(/(\d)[×х*](?=\d|д|d|ф|ø)/g,'$1x');
+const GNB_TOKEN = /^(?:гнб|gnb|hdd|прокол|prokol)$/;
+const codeModes = {auto:'Авто',pipe:'Труба / футляр',no:'НО / ЭС',tk:'Телефонная канализация',numeric:'Только с кодом МГГТ'};
+const linkModes = {auto:'Авто',explicit:'Только связи «..»',number:'Допкоды по порядку номеров'};
+
+function composition(word) {
+  // Десятичные диаметры меньше 10 даны в метрах. Размеры колодцев
+  // (1,95x1,16 или 1950x1160) разбираются отдельно.
+  const norm = word.replace(/(?:мм|mm)$/,'').replace(/^(\d+)(?:шт|sht|тр|tr|труб[аы]?|кан|к)(?=\d)/,'$1d')
+    .replace(/^(\d+)x?(?:дн|ду|диам|д|ф|dn|du|ø|⌀|∅|d)[=:]?/,'$1d')
+    .replace(/^(?:дн|ду|диам|д|ф|dn|du|ø|⌀|∅|d)[=:]?/,'d')
+    .replace(/^(\d+)(?:шт|sht|тр|tr|труб[аы]?)d/,'$1d');
+  let m=/^(?:(\d{1,2})[dx]|d)?(\d{1,4}(?:[.,]\d+)?)$/.exec(norm);
+  if(!m) {
+    const rev=/^(\d{2,4})x(\d{1,2})$/.exec(norm);
+    if(!rev || +rev[2]>48 || +rev[1]<16) return null;
+    m=[null,rev[2],rev[1]];
+  }
+  let n=+(m[1]||1),d=num(m[2]);
+  if(/[.,]/.test(m[2]) && d<10)d=Math.round(d*1000);
+  if(n<1 || d<=0 || !Number.isInteger(d) || (norm.includes('x') && d<16))return null;
+  return {n,d,t:n+'d'+d};
+}
+// Справочник пояснений «Абриса» и полевые сокращения ИЧ.
+const FIELD_CODES = [
+  ["лот","лоток,л,нт,lot,lotok,l","лоток (низ трубы)","bottom"],
+  ["низ","н,н.т.,н.тр.,д.т.,д.тр.,n.t.,n.tr.,d.tr.,niz,нтрубы,низтрубы,bottom,н.ф.,д.ф.","низ трубы","bottom"],
+  ["верх","в,вт,втр,vtr,в.тр,в.т.,в.тр.,v.t.,v.tr.,vt,verh,verkh,втрубы,верхтрубы,top,в.ф.","верх трубы","top"],
+  ["нп","низпл,низплиты,нпл,np,npl","низ плиты","np"],
+  ["вп","верхпл,верхплиты,впл,vp,vpl","верх плиты","vp"],
+  ["бо","б.о.,б/о,безотм,безотметки,bo,b.o.,b/o,bezotm","без отметки","none"],
+  ["грунт","гр,grunt,gr","по грунту, без высоты сети","none"],
+  ["земля","пилон,фундамент,фунд,pilon,fund,zemlya","пилон или фундамент","feature"],
+  ["врщ","vrsh,vrsch,vrshch","ВРЩ, металлический ящик","feature"],
+  ["низтр","низ.тр,низтраншеи,нтр,днотр,дт,niztr,niz.tr,ntr,dnotr,dt","низ траншеи","trench"],
+  ["верхтр","верх.тр,верхтраншеи,втр,бровка,бр,verhtr,verh.tr,vtr,brovka,br","верх траншеи, бровка","trench"],
+  ["сущ","сущ.,существ,существующий,sush,susch,sus,exist","существующая сеть вне трассы","situ"],
+  ["ось","os,axis,осьтр,ось.т.,ось.тр.,os","ось трубы (положение)","axis"],
+  ["впкнс","vpkns,впл.кнс,vp.kns,кнс.вп","верх плиты КНС","feature"],
+  ["кнс","kns","канализационная насосная станция","feature"],
+  ["шкаф","shkaf,shk,шк,ящик","металлический шкаф","feature"],
+  ["мя","mya,м/я,m/ya,myа,metyash,мящ","металлический ящик","feature"],
+  ["кр","kr,круг,krug,round,окр,окружн,kruglaya","круглая камера","feature"],
+  ["дно","dno","дно колодца","dno"],
+  ["закр","закрыт,zakr,zakryt","колодец закрыт, не вскрывался","note"],
+  ["засып","засыпан,zasyp,zasypan","колодец или трасса засыпаны","note"],
+  ["затоп","затоплен,вода,zatop,voda","колодец затоплен","note"],
+  ["ти","трассоиск,ti,tras","положение по трассоискателю","note"],
+  ["шурф","shurf","снято в шурфе","note"],
+  ["ввод","vvod","ввод в здание","path"],
+  ["стояк","stoyak","выход на стояк, опору","path"],
+  ["пов","поворот,уп,pov,up","угол поворота трассы","path"],
+  ["кон","конец,kon,konec","конец трассы","end"],
+  ["врез","врезка,vrez,vrezka","врезка, присоединение","path"],
+  ["пер","пересеч,per,peresech","пересечение с другой сетью","feature"],
+  ["рез","резерв,rez,rezerv","резервная труба, канал","path"],
+  ["пуст","пустая,pust,pustaya","труба пустая, без кабеля","path"],
+  ["муфта","муф,mufta,muf","кабельная муфта","path"],
+  ["запас","петля,zapas,petlya","петля запаса кабеля","path"],
+  ["гнб","прокол,gnb,prokol,hdd","прокол, горизонтальное бурение","gnb"],
+  ["пнд","пэ,pe,pnd","труба ПНД","пнд"],
+  ["пвх","pvc","труба ПВХ","пвх"],
+  ["ст","сталь,st,stal","сталь","ст"],
+  ["чуг","чугун,chug","чугун","чуг"],
+  ["ац","а/ц,асб,ac","асбестоцемент","ац"],
+  ["жб","ж/б,zhb","железобетон","жб"],
+  ["труба","тр,tr,truba,pipe","Труба","tube"],
+  ["футляр","футл,фут,ф-р,ф.,fut,futlar,case","Футляр","4028"],
+  ["но","no,эс,es,кабель,каб,kab,kabel,в.каб.,v.kab.,кл,kl","Кабель НО / ЭС","491"],
+  ["опора","оп,op,opora,pole","Опора","65"],
+  ["тк","tk","Труба ТК","478"],
+  ["об","обечайка,колодец,кол,kol","Обечайка ТК","476"],
+  ["начало","нач,nach,start","Начало участка","start"],
+  ["конецтрассы","end","Конец участка","end"],
+  ["ккс-1","ккср-1,kks-1,kksr-1,мк,малая коробка","ККС-1","kks-1"],
+  ["ккс-2","ккср-2,kks-2,kksr-2,бтк,btk,большая коробка","ККС-2","kks-2"],
+  ["ккс-3","ккср-3,kks-3,kksr-3,мтк,mtk,малый тип","ККС-3","kks-3"],
+  ["ккс-4","ккср-4,kks-4,kksr-4,стк,stk,средний тип","ККС-4","kks-4"],
+  ["ккс-5","ккср-5,kks-5,kksr-5,большой тип","ККС-5","kks-5"]
+];
+const fieldKey=s=>compactCode(s).replace(/[.\-–—]/g,'');
+const codeTypes={top:'Верх трубы',bottom:'Низ трубы',axis:'Ось трубы',tube:'Труба по контексту',
+  '4028':'Труба / футляр','491':'Кабель НО / ЭС','65':'Опора','478':'Труба ТК','476':'Обечайка ТК',
+  np:'Низ плиты',vp:'Верх плиты',dno:'Дно колодца',gnb:'ГНБ',start:'Начало участка',end:'Конец участка',
+  path:'Точка трассы',situ:'Существующая сеть',none:'Без высоты',feature:'Отдельный объект',trench:'Траншея',note:'Примечание',
+  пнд:'ПНД',пвх:'ПВХ',ст:'Сталь',чуг:'Чугун',ац:'Асбестоцемент',жб:'Железобетон'};
+for(const kind of ['kks-1','kks-2','kks-3','kks-4','kks-5'])codeTypes[kind]=kind.replace('kks','ККС');
+
+function langIndex(custom=[]) {
+  const idx=new Map(),add=(k,t,name,own)=>{const key=fieldKey(k);if(key && (own||!idx.has(key)))idx.set(key,{t,name,own});};
+  // Пересекающиеся в справочнике «втр» и «нтр» разбираются по контексту.
+  for(const [k,aliases,name,t] of FIELD_CODES) for(const key of [k,...aliases.split(',')])add(key,t,name,false);
+  for(const row of custom)if(row && Object.hasOwn(codeTypes,row.type)){
+    for(const k of String(row.key||'').split(','))add(k,row.type,row.name||codeTypes[row.type],true);
+  }
+  return idx;
+}
+const materialNames={пнд:'ПНД',пвх:'ПВХ',ст:'сталь',чуг:'чугун',ац:'а/ц',жб:'ж/б'};
+function explainSuffix(s,idx,base) {
+  const a={parts:[],role:null,labels:[],unknown:[]}, fields=s.split(/[_;]+/).filter(Boolean);
+  for(let word of fields) {
+    const dep=/^(.+\d)[-–](\d{1,2}[.,]\d{1,3})м?$/.exec(word);
+    if(dep && /[dдxфø]/.test(dep[1]) && composition(dep[1])) {a.depth=num(dep[2]);word=dep[1];}
+    const box=/^(\d+(?:[.,]\d+)?)x(\d+(?:[.,]\d+)?)$/.exec(word);
+    if(box && ((num(box[1])>=300 && num(box[2])>=300) || (num(box[1])<16 && num(box[2])<16))) {
+      const size=v=>(num(v)>=50?num(v)/1000:num(v)).toFixed(3);
+      a.code='476'; a.well=size(box[1])+'x'+size(box[2]); a.labels.push('камера '+word);continue;
+    }
+    const count=/^(\d{1,2})(?:шт|sht|тр|tr|труб[аы]?|кан)$/.exec(word);
+    if(count) {a.count=+count[1];continue;}
+    if(/^\d{1,2}$/.test(word) && (fields.some(v=>GNB_TOKEN.test(v)) ||
+        (word===fields[0] && fields.length>1 && !base))) {a.count=+word;continue;}
+    let entry=idx.get(fieldKey(word)), quantity='', diameter='';
+    if(!entry) {
+      const spec=composition(word);
+      if(spec) {a.parts.push(spec);continue;}
+      // Число труб, условное обозначение (включая точки), диаметр.
+      const m=/^(\d{1,2})?([^\d]+?)(?:[.\-:=]?(?:[dдфø⌀∅]|ду|дн)?(\d{1,4}(?:[.,]\d+)?)(?:мм|mm)?)?$/.exec(word);
+      if(m) {
+        quantity=m[1]||'';diameter=m[3]||'';
+        const prefix=word.slice(quantity.length).match(/^[^\d]+/)?.[0]||'';
+        entry=idx.get(fieldKey(prefix)) || idx.get(fieldKey(m[2]));
+      }
+      if(!entry && /^\d+(?:кл|kl|kab|каб)(?:\d+(?:[.,]\d+)?(?:кв|kv))?$/.test(word)) {
+        entry=idx.get('каб');diameter='';
+      }
+    }
+    if(!entry){a.unknown.push(word);continue;}
+    if(/^(?:нтр|ntr|дт|dt)$/.test(word) || (base==='99' && /^(?:втр|vtr)$/.test(word)))
+      entry=idx.get(/^[вv]/.test(word)?'верхтр':'низтр');
+    if(/^(?:\d+)?н\.т\./.test(word))entry=idx.get('низ');
+    const {name,t}=entry;
+    a.labels.push(name);
+    if(t==='top'||t==='bottom'||t==='axis') {
+      if(base==='99'){a.side=true;continue;}
+      if(a.role && a.role!==t)a.conflictingRoles=true;
+      a.role=t;
+      if(/^(?:\d+)?[внд]\.?ф/i.test(word))a.code='4028';
+    }else if(t==='trench' && !base && (quantity||diameter) && /(?:нтр|ntr)/.test(fieldKey(word)))a.role='bottom';
+    else if(t==='situ')a.situ=true;
+    else if(t==='none')a.noHeight=true;
+    else if(t==='feature'||t==='trench'||t==='note')a.side=true;
+    else if(t==='start')a.start=true;
+    else if(t==='end')a.end=true;
+    else if(t==='gnb'){a.code='4028';a.gnb=true;}
+    else if(t==='tube'||t==='path')a.pipe=true;
+    else if(t==='np'||t==='vp'){a.code='47';a.plate=t;}
+    else if(t==='dno')a.code='99';
+    else if(t.startsWith('kks-')){a.code='476';a.well=t;}
+    else if(Object.hasOwn(materialNames,t))a.material=materialNames[t];
+    else if(/^\d+$/.test(t))a.code=t;
+    if(quantity && t!=='491')a.count=+quantity;
+    if(diameter && t!=='65' && t!=='491' && t!=='gnb'){
+      const spec=composition((quantity?quantity+'d':'d')+diameter);
+      if(spec)a.parts.push(spec);
+    }
+  }
+  if(a.parts.length===1){
+    const c=a.parts[0];
+    a.comp=a.count?{n:a.count,d:c.d,t:a.count+'d'+c.d}:c;
+  }
+  return a;
+}
+function fixedCode(s) {
+  return isSitu(s) || NETS.some(n=>[n.well,n.pipe,n.cas,n.neck,n.pole,n.chamber,'99','87'].includes(s));
+}
+function pointToken(p,options,idx) {
+  const txt=compactCode(p.txt),found=txt.match(/\.\.[\d,]*/g)||[];
+  if(!txt || found.length>1)return null;
+  const link=found[0]||null, bare=link?txt.replace(link,''):txt;
+  const first=bare.split('_')[0];
+  const countFirst=/^\d{1,2}_/.test(bare) && !fixedCode(first) && !idx.get(first)?.own &&
+    bare.split('_').slice(1).some(v=>GNB_TOKEN.test(v) || composition(v) ||
+      ['top','bottom','axis','tube'].includes(idx.get(fieldKey(v.replace(/\d+$/,'')))?.t));
+  const base=!countFirst && /^(\d+)(?:_(.*))?$/.exec(bare);
+  const reserved=base && fixedCode(base[1]);
+  const mapped=base && !reserved && idx.get(base[1])?.own;
+  const numeric=base && !mapped && !(options.diameters && /^\d{2,4}$/.test(bare) && !reserved);
+  if(!numeric && options.mode==='numeric')return null;
+  const suffix=numeric?base[2]||'':bare.replace(/^_+/,'');
+  const a=explainSuffix(suffix,idx,numeric?base[1]:'');
+  let code=numeric?base[1]:a.code;
+  if(a.situ || (code==='99' && a.side))code='799';
+  if(!code && (a.side || a.noHeight) && !(a.role || a.pipe || a.comp || a.noHeight && link))code='799';
+  // Не считаем обычное дробное число глубиной/диаметром само по себе.
+  const depthOnly=!numeric && /^\d{1,2}[.,]\d{1,3}$/.test(bare);
+  if(depthOnly)return {prom:num(bare),extra:true,link,meters:/^0[.,]/.test(bare)?a:null};
+  const known=a.pipe || a.role || a.comp || a.material || a.count || a.start || a.end || (a.noHeight && link);
+  if(a.conflictingRoles || a.parts.length>1 || (!code && !known && !(link && !suffix)))return null;
+  const suf=a.plate || a.well || a.comp?.t || suffix;
+  return {code,link,suf,extra:!numeric,info:a};
+}
+
+// Только внутри явно обозначенного ГНБ число в TXT означает глубину до оси.
+// Без обоих концов сохраняем его для ручного разбора.
+function resolvePromery(tokens,raw) {
+  let start=-1;
+  for(let i=0;i<tokens.length;i++){
+    const t=tokens[i];
+    if(start>=0 && ((raw[i].s||0)!==(raw[start].s||0) || +raw[i].num!==+raw[i-1].num+1))start=-1;
+    if(t?.info?.gnb){
+      if(start>=0 && i>start+1){
+        for(let j=start+1;j<i;j++)tokens[j]={code:'4028',link:'..',suf:'',extra:true,info:{depth:tokens[j].prom,labels:['промер ГНБ'],unknown:[]}};
+        t.link ||= '..';start=-1;
+      }else start=i;
+    }else if(!t?.prom)start=-1;
+  }
+  for(const t of tokens)if(t?.meters?.comp){t.info=t.meters;t.suf=t.info.comp.t;}
+}
+
+function resolveExtraCodes(pts,sessionCount,options) {
+  const groups=Array.from({length:sessionCount},()=>[]);
+  pts.forEach(p=>groups[p.ses].push(p));
+  const warnings=[];
+  for(const rows of groups){
+    if(!rows.length)continue;
+    const cfg=options[rows[0].s||0]||{};
+    const tk=rows.some(p=>['476','478'].includes(p.code));
+    const no=rows.some(p=>['491','65'].includes(p.code));
+    const manual=cfg.mode==='no'?'491':cfg.mode==='tk'?'478':cfg.mode==='pipe'?'4028':null;
+    const lineCode=manual || (tk && no?null:tk?'478':no?'491':'4028');
+    const linked=rows.some(p=>p.link);
+    const byId=new Map(rows.map(p=>[p.n,p]));
+    let prev=null;
+    for(const p of rows){
+      const inOrder=prev && !p.gap && p.n0===prev.n0+1;
+      if(p.unparsed?.length && (p.extra || p.code==='4028'))warnings.push('Точка '+p.n+' — не разобрано «'+p.unparsed.join(', ')+'».');
+      if(!p.code){
+        const from=p.link && /^\.\.\d+$/.test(p.link)?byId.get(+p.link.slice(2)):inOrder?prev:null;
+        const inherit=from && ['491','478','4028'].includes(from.code) && !from.endLine;
+        p.code=p.dep!=null?'4028':manual || (inherit && !p.startLine && (p.link || !linked) ? from.code : lineCode);
+        if(!p.code) {
+          p.code='?';
+          warnings.push('Точка '+p.n+' с допкодом «'+p.txt+'» неоднозначна. Укажите сеть для этого файла.');
+        }
+      }
+      if(p.extra && !p.link && inOrder && !p.startLine && !prev.endLine && cfg.links!=='explicit' &&
+          (!linked || cfg.links==='number')){
+        const compatible=['491','65','478','4028'].includes(p.code) && ['491','65','478','4028'].includes(prev.code) &&
+          (p.code===prev.code || p.code==='4028' || prev.code==='4028' ||
+           (['491','65'].includes(prev.code) && ['491','65'].includes(p.code)));
+        if(compatible && !(prev.code==='65'&&p.code==='65')) {p.link='..';p.autoLink=true;}
+      }
+      prev=p;
+    }
+  }
+  return warnings;
+}
+
+function parsePoints(raw, options=[], custom=[]) {
+  const idx=langIndex(custom);
+  const tokens=raw.map(p=>pointToken(p,options[p.s||0]||{},idx));
+  resolvePromery(tokens,raw);
+  const out=[], skipped=[], rejected=[], same=new Set();
+  let dups=0, prevKey, gap=false;
+  const isLine=tokens.some(t=>t?.code==='491'||t?.code==='65') || Object.values(options).some(o=>o?.mode==='no');
+  raw.forEach((p,i)=>{
+    const t=compactCode(p.txt), m=tokens[i], a=m?.info;
     // ГНБ: номер точки локатора с глубиной до оси — «2-1.36», «102-2,49» (бывает с пробелом: «9-2 .19»)
     const nd = /^(\d+)-(\d+[.,]\d+)$/.exec(String(p.num).replace(/\s+/g, ''));
     const validXY = Number.isFinite(p.x) && Number.isFinite(p.y);
-    if (!validXY || !m || !(/^\d+$/.test(p.num) || nd)) { skipped.push(p.num + ' ' + p.txt + (validXY ? '' : ' (нет X/Y)')); gap = true; return; }
+    if (!validXY || !a || !(/^\d+$/.test(p.num) || nd)) {
+      const reason=!validXY?'нет X/Y':!a?'неизвестный или неполный код':'проверьте номер';
+      skipped.push(p.num+' '+p.txt+' ('+reason+')');
+      rejected.push({s:p.s||0,num:p.num,txt:p.txt,reason});
+      gap=true;return;
+    }
     // У повторной съёмки НО первая точка может полностью совпадать с ранее снятой.
     // Оставляем её началом выезда, иначе потеряется первое ребро. Дубли рёбер удаляются после стыковки.
     const key = [p.s || 0, p.num, t, p.x, p.y, p.H].join('|');
-    if (same.has(key) && (!isLine || prevKey === key || !['491', '65', '4028'].includes(m[1]))) { dups++; return; }
+    if (same.has(key) && (!isLine || prevKey === key || !['491', '65', '4028'].includes(m.code))) { dups++; return; }
     same.add(key); prevKey = key;
     const n0 = nd ? +nd[1] : +p.num;
-    out.push(Object.assign({}, p, { n: n0, n0, H: surveyNumber(p.H), gap, dep: nd ? num(nd[2]) : null, code: m[1], link: m[2] || null, suf: (m[3] || '').toLowerCase() }));
+    const aux=m.code==='799' && (m.extra || a.situ || a.side);
+    out.push({...p,n:n0,n0,H:a.noHeight || aux?null:surveyNumber(p.H),gap,
+      dep:nd ? num(nd[2]) : a.depth??null, code:m.code,link:m.link,suf:m.suf,
+      extra:m.extra, heightRole:a.role, material:a.material, pipeCount:a.count,
+      startLine:a.start,endLine:a.end, labels:a.labels,unparsed:a.unknown, fieldDepth:a.depth});
     gap = false;
   });
   // Выезды. Съёмок в проекте может быть несколько, и в одном файле бывает несколько выездов с одними и теми же номерами.
@@ -110,7 +373,8 @@ function parsePoints(raw) {
     });
   });
   out.sort((a, b) => a.n - b.n);
-  return { pts: out, skipped, dups, sessions: sessions.map(x => ({ s: x.s, name: x.name, off: x.off, count: x.count })) };
+  const warnings=resolveExtraCodes(out,sessions.length,options);
+  return { pts: out, skipped, rejected, warnings, dups, sessions: sessions.map(x => ({ s: x.s, name: x.name, off: x.off, count: x.count })) };
 }
 
 // ---------------- модель трассы ----------------
@@ -193,13 +457,14 @@ function build(P0, startN, names, net) {
     s.pts = s.pts.map(p => Object.assign({}, p));
     for (let i = 1; i < poly.length; i++) { st += dist(poly[i - 1], poly[i]); if (i < poly.length - 1) s.pts[i - 1].st = st; }
     s.len = st - s.a.st; s.b.st = st;
-    const m = s.pts.filter(p => p.code === N.pipe && p.suf).map(p => /(\d+)[dx](\d+)/.exec(p.suf)).find(Boolean);
-    s.n = m ? +m[1] : 1; s.d = m ? +m[2] : 110;
+    const m = s.pts.filter(p => p.code === N.pipe && p.suf).map(p => compOf(p.suf)).find(Boolean);
+    s.n = m ? m.n : 1; s.d = m ? m.d : 110;
     if (!m) warn.push('Пролёт ' + s.a.name + ' – ' + s.b.name + ': в кодах труб нет состава (_1d110) — принято 1×d110.');
     // У футляра оба конца имеют код 4028. Каждая непрерывная группа
     // рассчитывается отдельно, в том числе поправка за диаметр.
     s.casings = [];
-    s.pts.forEach(p => { p.top = p.H; p.wall = false; });
+    const topAt=(p,d)=>p.H+(p.heightRole==='bottom'?d/1000:p.heightRole==='axis'?d/2000:0);
+    s.pts.forEach(p => { p.top = topAt(p,p.code===N.cas?compOf(p.suf)?.d||0:compOf(p.suf)?.d||s.d); p.wall = false; });
     for (let i = 0; i < s.pts.length;) {
       if (s.pts[i].code !== N.cas) { i++; continue; }
       const start = i;
@@ -211,7 +476,7 @@ function build(P0, startN, names, net) {
       const clearance = D ? (D - s.d) / 1000 - (CASING_WALL[D] || 0.007) : 0;
       if (!D || clearance < 0) warn.push('т.' + pts[0].n + ': проверьте диаметр футляра. Поправка за диаметр не применена.');
       const drop = s.n === 1 ? Math.max(0, clearance) : 0;
-      pts.forEach(p => { p.top = p.H - drop; });
+      pts.forEach(p => { p.top = topAt(p,D||0) - drop; });
       s.casings.push({ pts, D, drop, L: pts[pts.length - 1].st - pts[0].st });
     }
     // Старая форма проекта содержит одну пару D/L. Не подставляем её
@@ -239,11 +504,15 @@ const NETS = [
   { id: 'gaz', name: 'Газопровод', well: '4064', pipe: '4061', cas: '4063', chamber: '406', own: ['4064', '4061', '4063', '406'], kind: null },
   { id: 'vst', name: 'Водосток', well: '4094', pipe: '4091', cas: '4093', chamber: '409', neck: '49', own: ['4094', '4091', '4093', '409', '49'], kind: null },
 ];
+// Для своих сокращений можно также выбрать код любой сети из справочника ИЧ.
+for(const n of NETS)for(const [field,title] of [['pipe','трасса'],['well','обечайка'],['cas','футляр'],['neck','горловина'],['chamber','камера']]){
+  const code=n[field];if(code && !codeTypes[code])codeTypes[code]=n.name+' · '+title+' ('+code+')';
+}
 const isSitu = c => /^7\d{2,}$/.test(c);
 function directPipePoints(P) {
   const other = new Set();
   for (const p of P) {
-    if (p.code === '4028' ? p.dep != null : !isSitu(p.code) && p.code !== '99') other.add(p.ses ?? p.s ?? 0);
+    if (p.code === '4028' ? p.dep != null : !isSitu(p.code) && !['99','87'].includes(p.code)) other.add(p.ses ?? p.s ?? 0);
   }
   return P.filter(p => p.code === '4028' && !other.has(p.ses ?? p.s ?? 0));
 }
@@ -982,7 +1251,7 @@ const DEMO_PROJECT = { object: 'Пример (условные данные)', w
   spans: [{ n: 1, d: 110, len: 39.50 }, { n: 1, d: 110, len: 39.40, casing: { D: 325, L: 23.0 } }, { n: 1, d: 110, len: 37.30 }] };
 
 // сведения об авторе: подпись и отпечаток — как в «Абрисе» и других программах автора; удалять и изменять нельзя
-const APP = { name: 'ИЧ', version: '1.2.2', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
+const APP = { name: 'ИЧ', version: '1.2.3', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
 APP.notice = '© ' + APP.author + ', ' + APP.year + '. Все права защищены. Отпечаток автора ' + APP.authorMark;
-window.ICH = { APP, rnd, zip, xe, unit, cp1251, drawNotes, catalogXlsx, NETS, detectNets, directPipePoints, compOf, buildLine, drawLine, drawLineTable, decode, readDXF, readARE, parsePoints, build, compare, Dwg, drawPlan, drawProfile, drawWells, toDXF, toSVG, fnum, num, esc, demo, DEMO_PROJECT };
+window.ICH = { APP, rnd, zip, xe, unit, cp1251, drawNotes, catalogXlsx, NETS, detectNets, directPipePoints, compOf, FIELD_CODES, codeModes, linkModes, codeTypes, fieldKey, fixedCode, langIndex, buildLine, drawLine, drawLineTable, decode, readDXF, readARE, parsePoints, build, compare, Dwg, drawPlan, drawProfile, drawWells, toDXF, toSVG, fnum, num, esc, demo, DEMO_PROJECT };
 })();

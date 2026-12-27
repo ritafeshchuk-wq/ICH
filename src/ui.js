@@ -40,7 +40,8 @@ const dmy = t => t ? new Date(t).toLocaleDateString('ru-RU') : '';
 function rebuild() {
   const j = S.job, raw = [];
   j.surveys.forEach((sv, i) => { if (sv.on !== false) sv.raw.forEach(p => raw.push(Object.assign({}, p, { s: i, sname: sv.name }))); });
-  S.file = j.name; S.raw = raw; S.parsed = I.parsePoints(raw);
+  S.set.fieldCodes ||= savedCodes;
+  S.file = j.name; S.raw = raw; S.parsed = I.parsePoints(raw,j.surveys.map(s=>s.codeOptions||{}),currentCodes());
 }
 function storeFiles() {   // геоподоснова и PDF проекта хранятся вместе с проектом ИЧ
   if (!S.job || S.demo) return;
@@ -103,6 +104,198 @@ function importJob(p) {
   }).catch(dbFail);
 }
 let armed = ['', 0]; const twice = (key, msg) => { if (armed[0] === key && Date.now() - armed[1] < 4000) { armed = ['', 0]; return true; } armed = [key, Date.now()]; toast(msg); return false; };
+// Справочник на устройстве служит шаблоном, в проекте хранится его собственная копия.
+const dictionaryKey='ich.codes.1';
+let savedCodes=[];
+try {
+  const list=JSON.parse(localStorage.getItem(dictionaryKey)||'[]');
+  if(Array.isArray(list)) savedCodes=list;
+} catch(e) { /* приватное окно */ }
+const currentCodes=()=>Array.isArray(S.set.fieldCodes)?S.set.fieldCodes:savedCodes;
+const choices=(labels,value)=>Object.entries(labels).map(([v,t])=>'<option value="'+esc(v)+'"'+(v===value?' selected':'')+'>'+esc(t)+'</option>').join('');
+function meaning(p) {
+  const c=I.compOf(p.suf);
+  const title={'4028':'Труба / футляр','491':'Трасса НО / ЭС','65':'Опора','478':'Труба ТК','476':'Обечайка ТК','47':'Плита','99':'Дно или вспомогательная точка','799':'Отдельно от трассы','?':'Нужна сеть'};
+  const description=[title[p.code] || I.NETS.find(n=>n.own.includes(p.code))?.name || 'Неизвестный код'];
+  if(c && ['4028','491','478'].includes(p.code))description.push(c.n+' × Ø'+c.d+' мм');
+  else if(p.pipeCount)description.push(p.pipeCount+' тр.');
+  description.push(...(p.labels||[]));
+  if(p.dep!=null)description.push('глубина локатора '+fnum(p.dep)+' м');
+  if(p.link)description.push(p.autoLink?'связь по номеру':p.link==='..'?'с предыдущей':'связь '+p.link);
+  if(p.unparsed?.length)description.push('не разобрано «'+p.unparsed.join(', ')+'»');
+  return [...new Set(description)].join(' · ');
+}
+function fieldSettings(){
+  const data=S.parsed;
+  if(!data || !S.job)return '';
+  const count=data.pts.filter(p=>p.extra).length, auto=data.pts.filter(p=>p.autoLink).length;
+  const summary=(count?'Без кода МГГТ — '+count+'. ':'')+(auto?'Соединено по номерам — '+auto+'. Проверьте связи. ':'')+
+    (data.skipped.length?'Пропущено — '+data.skipped.length+'. ':'');
+  const group=S.job.surveys.map((file,i)=>{
+    if(file.on===false)return '';
+    const opt=file.codeOptions||{}, rows=data.pts.filter(p=>(p.s||0)===i), misses=data.rejected.filter(p=>p.s===i);
+    return '<div class="codeFile"><b>'+esc(file.name)+'</b>'+
+      '<label class="fld">Сеть для допкодов<select data-filecode="'+i+'" data-option="mode">'+choices(I.codeModes,opt.mode||'auto')+'</select></label>'+
+      '<label class="fld">Связи<select data-filecode="'+i+'" data-option="links">'+choices(I.linkModes,opt.links||'auto')+'</select></label>'+
+      '<label class="chk"><input type="checkbox" data-filecode="'+i+'" data-option="diameters"'+(opt.diameters?' checked':'')+'> Числа без кода — Ø, мм</label>'+
+      '<p class="fine">Известные коды МГГТ имеют приоритет. В режиме «Авто» соседние номера с допкодами соединяются, только если в выезде нет явных связей.</p>'+
+      '<details><summary>Как прочитаны точки ('+rows.length+')</summary><div class="codeRows">'+
+      misses.map(p=>'<p class="issue">№'+esc(p.num)+' · '+esc(p.txt)+' — '+esc(p.reason)+'</p>').join('')+
+      rows.map(p=>'<p><b>№'+p.n+' · '+esc(p.txt)+'</b><br>'+esc(meaning(p))+'</p>').join('')+'</div></details></div>';
+  }).join('');
+  return '<div class="fieldRead">'+(summary?'<p class="'+(auto||data.skipped.length?'issue':'fine')+'">'+summary+'</p>':'')+
+    data.warnings.map(x=>'<p class="issue">'+esc(x)+'</p>').join('')+
+    '<details id="fieldSettings"><summary>Коды и связи</summary>'+group+
+    '<button id="manageCodes" class="btn small">Открыть справочник кодов</button></details></div>';
+}
+function changeFieldSettings(){
+  clearTimeout(deb);S.set.net=null;S.view=null;S.tab='plan';S.gnb.confirmed=false;
+  rebuild();compute();render();save();
+  const panel=$('#fieldSettings');if(panel)panel.open=true;
+}
+function bindFieldSettings(){
+  const button=$('#manageCodes');if(button)button.onclick=showCodes;
+  document.querySelectorAll('[data-filecode]').forEach(el=>el.onchange=()=>{
+    const file=S.job.surveys[+el.dataset.filecode];
+    const cfg=file.codeOptions ||= {};
+    cfg[el.dataset.option]=el.type==='checkbox'?el.checked:el.value;
+    changeFieldSettings();
+  });
+}
+function validateCodes(rows) {
+  if(!Array.isArray(rows))throw Error('Нужен файл справочника ИЧ или «Абриса».');
+  const seen=new Set(), base=I.langIndex();
+  return rows.map(row=>{
+    if(!row || typeof row.key!=='string' || !Object.hasOwn(I.codeTypes,row.type))throw Error('Проверьте назначение кода.');
+    const key=row.key.trim(), name=String(row.name||'').trim();
+    if(!key)throw Error('Введите код или удалите пустую строку.');
+    for (const word of key.split(',')){
+      const k=I.fieldKey(word);
+      if(!k || /\.\.|[_;]/.test(word))throw Error('Введите сокращение без связей и знака подчёркивания.');
+      if(I.fixedCode(k) || base.has(k))throw Error('«'+word+'» уже есть в основном справочнике. Используйте другое сокращение.');
+      if(seen.has(k))throw Error('Сокращение «'+word+'» повторяется.');
+      seen.add(k);
+    }
+    return {key,type:row.type,name};
+  });
+}
+// Повторная загрузка справочника не создаёт дубликаты. При разных
+// назначениях одной записи оставляем редактор как был до импорта.
+function mergeCodes(current, incoming){
+  const rows=validateCodes(current), types=new Map();
+  for(const row of rows)for(const word of row.key.split(','))types.set(I.fieldKey(word),row.type);
+  for(const row of incoming){
+    const keys=row.key.split(',').filter(word=>{
+      const old=types.get(I.fieldKey(word));
+      if(old && old!==row.type)throw Error('Для «'+word.trim()+'» уже выбрано другое назначение. Проверьте строку в «Моих кодах».');
+      return !old;
+    });
+    if(keys.length)rows.push({...row,key:keys.join(',').trim()});
+  }
+  return validateCodes(rows);
+}
+function readCodeFile(source){
+  if(source?.ichCodes===1)return validateCodes(source.rows);
+  if(!Array.isArray(source?.suffixes))throw Error('Нужен JSON справочника ИЧ или «Абриса».');
+  const base=I.langIndex(),seen=new Set(), rows=[];
+  const add=(words,type,name)=>{
+    const keys=[];
+    for(const word of words){
+      const k=I.fieldKey(word);
+      if(!k || base.has(k)||seen.has(k)||I.fixedCode(k)||/\.\.|[_;]/.test(word))continue;
+      keys.push(word.trim());seen.add(k);
+    }
+    if(keys.length)rows.push({key:keys.join(', '),type,name});
+  };
+  for (const entry of source.suffixes){
+    if(typeof entry?.key!=='string') continue;
+    const type=base.get(I.fieldKey(entry.key))?.t || (entry.noH==='1'?'none':entry.cross==='1'?'situ':entry.trench?'trench':'note');
+    add([entry.key,...String(entry.aliases||'').split(',')],type,entry.name||entry.label||entry.key);
+  }
+  for(const entry of source.wells||[]){
+    const type=base.get(I.fieldKey(entry.key))?.t;
+    if(type?.startsWith('kks-'))add([entry.key,...String(entry.aliases||'').split(',')],type,entry.key);
+  }
+  return validateCodes(rows);
+}
+function showCodes(){
+  const dlg=$('#codesDialog');
+  const original=currentCodes().filter(e=>e && typeof e.key==='string');
+  let draft=original.map(e=>({...e}));
+  dlg.innerHTML='<div class="modal-head"><h2>Коды</h2><button class="btn small" id="codesClose">Закрыть</button></div>'+
+    '<div class="modal-body"><label class="fld">Проверить запись из прибора<input id="codeProbe" autocomplete="off" placeholder="Например, 1в.т.200" value="1в.т.200"></label>'+
+    '<div id="codeAnswer" role="status"></div><h3>Мои коды</h3>'+
+    '<p class="hint">Добавьте сокращение и выберите, как его учитывать. Для нескольких вариантов используйте запятую. Укажите только буквы, если количество и диаметр меняются.</p>'+
+    '<div id="codeDraft"></div><div class="row"><button id="codeAdd" class="btn">+ Добавить код</button>'+
+    '<button class="btn small" id="codeOut">В файл</button><button class="btn small" id="codeIn">Из файла…</button>'+
+    '<input type="file" id="codeFile" accept=".json,application/json" hidden></div>'+
+    '<p class="fine">Можно загрузить справочник ИЧ или дополнительные сокращения из kodirovka.json «Абриса». У новых обозначений проверьте назначение.</p>'+
+    '<h3>Основной справочник</h3><input class="codeSearch" id="codeFilter" placeholder="Найти по коду или значению" aria-label="Поиск по справочнику"><div id="codeBase"></div></div>'+
+    '<div class="codeFoot"><div><p id="codeMsg" role="status"></p><span class="fine">Сохранение действует для текущего и новых проектов на этом устройстве.</span></div>'+
+    '<button class="btn primary" id="codesSave">Сохранить</button></div>';
+  const msg=t=>$('#codeMsg').textContent=t;
+  const probe=()=>{
+    const txt=$('#codeProbe').value;
+    const p=I.parsePoints([{x:0,y:0,H:null,num:'1',txt}],[],draft).pts[0];
+    $('#codeAnswer').textContent=!txt?'Введите код для проверки.':p?meaning(p):'Запись не распознана. Проверьте сокращение или добавьте его ниже.';
+  };
+  const editor=()=>{
+    const box=$('#codeDraft');
+    box.innerHTML=draft.map((e,i)=>'<div class="codeEdit"><label class="fld">Код или варианты<input data-key="key" value="'+esc(e.key)+'" placeholder="Например, мв"></label>'+
+      '<label class="fld">Что снято<select data-key="type">'+choices(I.codeTypes,e.type)+'</select></label>'+
+      '<label class="fld">Пояснение<input data-key="name" value="'+esc(e.name)+'"></label>'+
+      '<button class="btn small danger" aria-label="Убрать код '+esc(e.key)+'" data-remove="'+i+'">×</button></div>').join('');
+    box.querySelectorAll('.codeEdit').forEach((el,i)=>{
+      el.querySelectorAll('[data-key]').forEach(inp=>inp.oninput=inp.onchange=()=>{draft[i][inp.dataset.key]=inp.value;msg('');probe();});
+      el.querySelector('[data-remove]').onclick=()=>{draft.splice(i,1);editor();};
+    });
+    probe();
+  };
+  const basic=()=>{
+    const q=I.fieldKey($('#codeFilter').value);
+    const all=[...I.FIELD_CODES.map(([k,a,n])=>[k,a,n]),...I.NETS.map(n=>[n.name,n.own.join(', '),'Основные коды сети']),
+      ['Трубы','1в.т.200, 1н.т.200, 2д110, 2x110, 2х110, d110, ф110, Ø110, 2тр110, 110х2','Количество и наружный диаметр'],
+      ['Связи','..  ..5  ..,5','Связь с предыдущей точкой, с №5 либо с обеими']];
+    $('#codeBase').innerHTML=all.filter(row=>!q || I.fieldKey(row.join(' ')).includes(q)).map(([k,a,n])=>
+      '<div class="codeEntry"><b>'+esc(k)+'</b><div>'+esc(n)+'<div class="fine">'+esc(a.replace(/,\s*/g,', '))+'</div></div></div>').join('')||'<p class="fine">Совпадений нет.</p>';
+  };
+  $('#codeFilter').oninput=basic;$('#codeProbe').oninput=probe;
+  $('#codeAdd').onclick=()=>{draft.push({key:'',type:'tube',name:''});editor();$('#codeDraft').lastElementChild.querySelector('input').focus();};
+  $('#codeOut').onclick=()=>{
+    try {
+      const rows=validateCodes(draft);
+      download(new TextEncoder().encode(JSON.stringify({ichCodes:1,rows},null,2)),'ICH-codes.json','application/json');
+      msg('В файл записаны персональные коды.');
+    }catch(e){msg(e.message);}
+  };
+  $('#codeIn').onclick=()=>$('#codeFile').click();
+  $('#codeFile').onchange=async e=>{
+    const f=e.target.files[0];if(!f)return;
+    try {
+      const rows=readCodeFile(JSON.parse(await f.text()));
+      const next=mergeCodes(draft,rows), added=next.length-draft.length;
+      draft=next;editor();msg(added?'Добавлено строк — '+added+'. Проверьте назначения и сохраните.':'Все коды уже есть в справочнике.');
+    }catch(err){msg(err.message);}finally{e.target.value='';}
+  };
+  $('#codesClose').onclick=()=>dlg.close();
+  $('#codesSave').onclick=()=>{
+    let codes,device;
+    try {
+      codes=validateCodes(draft);
+      // В старом проекте может не быть сокращений, добавленных на устройстве позже.
+      const visible=new Set(original.flatMap(row=>row.key.split(',').map(I.fieldKey)));
+      const newer=savedCodes.map(row=>({...row,key:row.key.split(',').filter(k=>!visible.has(I.fieldKey(k))).join(',').trim()})).filter(row=>row.key);
+      device=mergeCodes(codes,newer);
+    }catch(e){msg(e.message);return;}
+    let stored=true;
+    try{localStorage.setItem(dictionaryKey,JSON.stringify(device));}catch(e){stored=false;}
+    savedCodes=device;dlg.close();
+    if(S.job && JSON.stringify(original)!==JSON.stringify(codes)){S.set.fieldCodes=codes;changeFieldSettings();}
+    toast(stored?'Справочник сохранён. Личных кодов — '+codes.length+'.':'Браузер ограничил хранение. Сохраните коды в файл.');
+  };
+  editor();basic();dlg.showModal();
+}
+
 function jobBlock() {
   const j = S.job;
   if(S.lineDemo) return '<div class="jobbox"><b>Пример НО · '+(S.lineDemo.second?'2 этапа':'1-й этап')+'</b><p class="fine">Условные данные. Ось 40 м, два выезда по 20 м с общей точкой. Изменения примера не сохраняются.</p><div class="row"><button id="demoStage" class="btn small primary">'+(S.lineDemo.second?'Оставить 1-й этап':'Добавить 2-й этап')+'</button><button id="demoShift" class="btn small">'+(S.lineDemo.shift?'Вернуть проект':'Сместить проект на 2 м')+'</button></div></div>';
@@ -113,11 +306,13 @@ function jobBlock() {
   return '<div class="jobbox"><label class="fld">Проект ИЧ<input id="jobname" value="' + esc(j.name) + '"></label>'
     + '<h3 class="sh">Съёмки проекта</h3>' + (li ? '<ul class="survs">' + li + '</ul>' : '<p class="fine">Съёмок пока нет.</p>')
     + '<div class="row"><button class="btn small primary" id="sadd">Добавить съёмку…</button><button class="btn small" id="jsave" title="Файл проекта: для переноса на другой компьютер и про запас">В файл</button></div>'
+    + fieldSettings()
     + (ses.length > 1 ? '<label class="fld">Стыковка в плане, до включительно, см<input id="jjoin" inputmode="decimal" value="' + esc(String(S.set.join == null ? 10 : S.set.join)) + '"></label>' : '')
     + '<p class="fine">Проект сохраняется в браузере сам. Одноимённый файл добавляется отдельным этапом. Кнопка ↻ заменяет выбранный выезд.</p></div>';
 }
 function bindJob() {
   const nm = $('#jobname'); if (!nm) return;
+  bindFieldSettings();
   nm.onchange = () => { const v = nm.value.trim(); if (!v) { nm.value = S.job.name; return; } S.job.name = v; S.file = v; save(); render(); };
   document.querySelectorAll('[data-replace]').forEach(b=>b.onclick=()=>{
     const v=S.job.surveys[+b.dataset.replace];
@@ -189,7 +384,7 @@ function compute() {
     if (S.job && !S.job.surveys.length) throw new Error('В проекте пока нет съёмок. Нажмите «Добавить съёмку…» слева или перетащите файл в окно.');
     const det = S.det = I.detectNets(P);
     const f = det.found.find(x => x.net.id === S.set.net) || det.found.find(x => x.net.kind) || det.found[0];
-    if (!f) throw new Error('В съёмке нет кодов известных сетей (476, 491, 4041…). Проверьте коды точек.');
+    if (!f) throw new Error('Нет однозначной трассы. Откройте «Коды и связи», проверьте пропуски и выберите сеть для допкодов.');
     const net = S.netSel = f.net;
     if (!net.kind) throw new Error('Сеть «' + net.name + '» распознана, но ИЧ для неё программа пока не строит. Пришлите образец ИЧ этой сети — научим.');
     if (net.kind === 'pipe') { computePipe(P); return; }
@@ -346,7 +541,17 @@ function linkLayer(m) {
 // геоподоснова на экране — один готовый узел SVG: при каждой перерисовке он переставляется, а не строится заново
 function geoNode() { const c = S.geo && S.geo.cache; if (!c) return null; if (!c.node) { const t = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); t.innerHTML = '<g fill="none">' + I.toSVG({ e: c.e }) + '</g>'; c.node = t.firstChild; } return c.node; }
 function computeGnb(P) {
-  const g = S.gnb, m = I.buildGnb(P, g), D = geoDwg(m.pts);
+  const g=S.gnb, runs=I.gnbChains(P);
+  const chain=runs[Math.min(+g.chain||0,runs.length-1)]||[];
+  const specs=chain.map(p=>I.compOf(p.suf)).filter(Boolean);
+  const counts=[...new Set(chain.map(p=>p.pipeCount).filter(Boolean).concat(specs.map(c=>c.n)))];
+  const diameters=[...new Set(specs.map(c=>c.d))];
+  if(chain.some(p=>p.extra || p.fieldDepth!=null) && !g.confirmed) {
+    if(!g.editedCount && counts.length===1)g.n=counts[0];
+    if(!g.editedDiameter && diameters.length===1)g.d=diameters[0];
+  }
+  const m=I.buildGnb(P,g), D=geoDwg(m.pts);
+  if(counts.length>1 || diameters.length>1)m.warn.push('В кодах перехода разный состав труб. Проверьте число труб и диаметр.');
   I.drawGnb(D, m, g, { marks: g.marks !== false });
   const rods = I.drillRods(m, g), rows = [];
   const cmp = (par, pv, fv) => { pv = num(pv); if (pv == null) return; const d = fv - pv; rows.push({ par, pv: fnum(pv), fv: fnum(fv), d: (d >= 0 ? '+' : '−') + fnum(Math.abs(d)), bad: Math.abs(d) > 0.5 }); };
@@ -494,7 +699,7 @@ function wellFlags(name) { if (!S.res || !S.res.rows) return null; const r = S.r
 function netsBlock() {
   const d = S.det; if (!d) return '';
   let h = '<h3 class="sh">Сети в съёмке</h3>';
-  if (!d.found.length) h += '<p class="fine">Не распознано ни одной сети.</p>';
+  if (!d.found.length) h += '<p class="fine">Для построения нужна трасса. Проверьте TXT в разделе «Коды и связи» или добавьте сокращения кнопкой «Коды».</p>';
   h += '<div class="nets">' + d.found.map(f => '<button class="net' + (S.netSel === f.net ? ' on' : '') + '" data-net="' + f.net.id + '"><b>' + esc(f.net.name) + '</b><span>' + esc(f.codes) + '</span><em class="' + (f.net.kind ? 'yes' : 'no') + '">' + (f.net.kind === 'wells' ? 'ИЧ: план, профиль, сверка' : f.net.kind === 'line' ? 'ИЧ: план и ведомость' : f.net.kind === 'pipe' ? 'План, профиль и отметки' : f.net.kind === 'gnb' ? 'ИЧ: профиль, сечения, протокол' : 'пока не обучена') + '</em></button>').join('') + '</div>';
   if (d.situ) h += '<p class="fine">Ситуация (7…): ' + d.situ + ' т. — в ИЧ не входит.</p>';
   if (d.unknown.length) h += '<p class="issue">Неизвестные коды: ' + esc(d.unknown.join(', ')) + '</p>';
@@ -584,7 +789,19 @@ function computePipe(P) {
   const keys = runs.map(run => I.pipeKey(run,S.job?.surveys[run[0].s || 0]?.id ?? run[0].s));
   const ci = Math.max(0,keys.indexOf(S.set.pipeRun)), key=keys[ci], run=runs[ci];
   const options = S.proj.pipeOptions ||= {};
-  const cfg = options[key] ||= I.pipeDefaults(run);
+  const defaults=I.pipeDefaults(run);
+  const cfg=options[key] ||= {...defaults,manual:{}};
+  // После правки словаря тот же TXT может содержать новый диаметр или тип H.
+  // Введённые вручную значения, в том числе из прошлой версии ИЧ, оставляем.
+  const inferred=[defaults.count,defaults.diameter,defaults.material,defaults.pattern,defaults.conflict,...run.map(p=>p.heightRole||'')].join('|');
+  if(cfg.inferred!==inferred){
+    if(cfg.inferred)cfg.confirmed=false;
+    if(cfg.manual){
+      for(const field of ['count','diameter','material','pattern','conflict'])
+        if(!cfg.manual[field])cfg[field]=defaults[field];
+    }
+    cfg.inferred=inferred;
+  }
   const m = I.buildPipe(run,cfg), D=geoDwg(m.pts);
   if (D.geoN) {
     const pad=num(S.set.geoPad)||40, xs=run.map(p=>p.x), ys=run.map(p=>p.y);
@@ -663,6 +880,7 @@ function renderPipe() {
     const v=el.type==='checkbox'?el.checked:el.value;
     if(pipe) {
       if(pipe==='pattern') for(const ed of Object.values(cfg.edits)) delete ed.role;
+      if(cfg.manual)cfg.manual[pipe]=true;
       cfg[pipe]=v;
     } else {
       const row=cfg.edits[point] ||= {};
@@ -749,10 +967,10 @@ function renderGnb() {
   document.querySelectorAll('[data-g]').forEach(el => {
     const k = el.dataset.g;
     if (el.type === 'checkbox') el.onchange = () => { S.gnb[k] = el.checked; if(k!=='confirmed')S.gnb.confirmed=false; S.view = null; save(); compute(); render(); };
-    else el.oninput = () => { S.gnb[k] = el.value; S.gnb.confirmed=false; later(); };
+    else el.oninput = () => { S.gnb[k] = el.value; if(k==='n') S.gnb.editedCount=true; if(k==='d') S.gnb.editedDiameter=true; S.gnb.confirmed=false; later(); };
   });
   const sp = $('#spec'); if (sp) sp.oninput = () => { S.spec.text = sp.value; S.spec.src = S.spec.src || 'вставлено вручную'; later(); };
-  const sa = $('#specapply'); if (sa) sa.onclick = () => { S.gnb.confirmed=false; const ch = I.applySpec(r.spec, S.gnb); save(); compute(); render(); toast(ch.length ? 'Из спецификации: ' + ch.join('; ') : 'ИЧ уже совпадает со спецификацией.'); };
+  const sa = $('#specapply'); if (sa) sa.onclick = () => { S.gnb.confirmed=false; const ch = I.applySpec(r.spec, S.gnb); if(ch.length){S.gnb.editedCount=true;S.gnb.editedDiameter=true;} save(); compute(); render(); toast(ch.length ? 'Из спецификации: ' + ch.join('; ') : 'ИЧ уже совпадает со спецификацией.'); };
   document.querySelectorAll('[data-chain]').forEach(b => b.onclick = () => { S.gnb.chain = +b.dataset.chain; S.gnb.confirmed=false; S.view = null; save(); compute(); render(); });
   const nm = () => baseName() + (g.no ? ' — ГНБ ' + g.no : '');
   $('#gcat').onclick = () => { download(I.catalogGnbXlsx(m), nm() + ' — каталог.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); toast('Каталог: ' + m.pts.length + ' точек.'); };
@@ -855,15 +1073,15 @@ function bindAuthorMark() {
 function topBar() {
   return '<header class="top"><div class="brand"><span class="mark">ИЧ</span><span class="sep"></span><span class="sub">исполнительный чертёж<br>по съёмке</span></div>'
     + '<div class="top-info">' + (S.file ? esc(S.file) : 'съёмка → план, профиль, ведомость и сверка с проектом') + '</div>'
-    + '<div class="top-actions"><button class="btn ghost" id="jobs" title="Список сохранённых проектов ИЧ">Проекты</button><button class="btn" id="open">' + (S.job ? 'Добавить съёмку…' : 'Открыть съёмку…') + '</button><button class="btn' + (S.geo ? ' ghost' : '') + '" id="geotop" title="Геоподоснова МГГТ в DXF — обязательна для ИЧ">' + (S.geo ? 'Геоподоснова ✓' : 'Геоподоснова…') + '</button><button class="btn ghost" id="projtop" title="Рабочая документация: PDF для просмотра, DXF для сопоставления трассы, опор и спецификации">РД (проект)…</button><button class="btn ghost" id="lineDemo">Пример НО</button><button class="btn ghost" id="demo">Пример ТК</button><button class="btn ghost" id="help">Справка</button></div></header>'
-    + authorFooter();
+    + '<div class="top-actions"><button class="btn ghost" id="jobs" title="Список сохранённых проектов ИЧ">Проекты</button><button class="btn" id="open">' + (S.job ? 'Добавить съёмку…' : 'Открыть съёмку…') + '</button><button class="btn' + (S.geo ? ' ghost' : '') + '" id="geotop" title="Геоподоснова МГГТ в DXF — обязательна для ИЧ">' + (S.geo ? 'Геоподоснова ✓' : 'Геоподоснова…') + '</button><button class="btn ghost" id="projtop" title="Рабочая документация: PDF для просмотра, DXF для сопоставления трассы, опор и спецификации">РД (проект)…</button><button class="btn" id="codesOpen" aria-haspopup="dialog">Коды</button><button class="btn ghost" id="lineDemo">Пример НО</button><button class="btn ghost" id="demo">Пример ТК</button><button class="btn ghost" id="help">Справка</button></div></header>'
+    + '<dialog id="codesDialog" aria-label="Справочник кодов"></dialog>'+authorFooter();
 }
 // ---------- что нужно для корректной ИЧ: подсказка на старте и в работе ----------
 function reqItems() {
   const kind = S.res ? S.res.kind : null, o = S.obj, g = S.gnb, has = v => v != null && String(v).trim() !== '';
   const it = [
     { k:'want',ok:!!S.proj.rd,t:'Проект НО / ЭС в DXF',d:'Сверка трассы и опор в тех же координатах. Для контроля высот укажите реальные Z. Данные в метрах.',act:'projtop' },
-    { k: 'need', ok: !!S.parsed, t: 'Съёмка с кодами «Абриса»', d: 'DXF с блоками _block2 (атрибуты №, H, TXT) или .are / .pco. Коды: ТК — 476, 478, 47, 99, 4028; НО / ЭС — 491, 65, 4028 с составом труб (_2d110); Отдельная труба — 4028 и 4028.. с отметками H. ГНБ — 4028, глубина локатора в номере («2-1.36»), приямки без глубины.', act: 'open' },
+    { k: 'need', ok: !!S.parsed, t: 'Съёмка с кодами или сокращениями', d: 'DXF с блоками _block2 (атрибуты №, H, TXT) или .are / .pco. Допкоды без цифр МГГТ — 1в.т.200, низ, 2d110. ТК — 476, 478, 47, 99, 4028; НО / ЭС — 491, 65, 4028 с составом труб (_2d110); Отдельная труба — 4028 и 4028.. с отметками H. ГНБ — 4028, глубина локатора в номере («2-1.36»), приямки без глубины.', act: 'open' },
     { k: 'need', ok: !!S.geo, t: 'Геоподоснова МГГТ (DXF)', d: 'Обязательна: её слои ложатся на ИЧ, без неё DXF не выдаётся. DWG сохраните в AutoCAD как DXF.', act: 'geotop' },
     { k: 'want', ok: !!S.pdf, t: 'Проект в PDF', d: 'Для сверки ИЧ с проектом — лист плана или профиля открывается рядом с чертежом.', act: 'projtop' },
     { k: 'want', ok: !!(S.spec && S.spec.text.trim()), t: 'Спецификация проекта', d: 'Строки с трубами и кабелями (вставить или DXF проекта): из неё берутся материал, SDR, ГОСТ трубы и марки кабелей.', act: 'projtop' }
@@ -982,6 +1200,7 @@ $('#picker').onchange = async () => {
 $('#picker').oncancel=()=>{S.pickFor=null;};
 function bindTop() {
   bindAuthorMark();
+  $('#codesOpen').onclick=showCodes;
   $('#open').onclick = () => { S.pickFor = null; pick('.dxf,.are,.pco'); };
   $('#geotop').onclick = () => { S.pickFor = 'geo'; pick('.dxf'); };
   $('#projtop').onclick = () => { S.pickFor = 'proj'; pick('.pdf,.dxf'); };
@@ -1074,6 +1293,7 @@ function showHelp() {
   v.innerHTML = '<div class="modal wide"><div class="modal-head"><h2>Справка</h2><button class="btn small" id="hx">Закрыть</button></div><div class="modal-body help">'
     + '<h3>Что делает программа</h3><p>Строит ИЧ по фактической съёмке. <a href="https://github.com/ritafeshchuk-wq/ICH/blob/main/docs/examples.md" target="_blank" rel="noopener noreferrer">Образцы чертежей по видам сетей ↗</a>. Сверяет съёмку с проектом и показывает, что расходится. Всё считается в браузере, файлы никуда не уходят.</p>'
     + '<h3>Сверка НО и ЭС</h3><p>Откройте съёмку, геоподоснову и через «РД (проект)» DXF в тех же координатах, в метрах. Проверьте слои осей и опор. Вкладка «Контроль» показывает отклонения съёмки от проекта и ИЧ от исходных выездов. В плане считается расстояние, по высоте — абсолютная разность для проверки и знаковая для отчёта. Рабочие допуски 60 и 10 см применяются отдельно по каждой величине. Нулевую Z плоского проекта не считаем высотной отметкой. Проверьте, что сравниваете одноимённые поверхности. Вкладка не заменяет проверку МГГТ.</p><p>Без пары — часть проекта ещё не снята или требуется уточнить привязку. Для нового этапа добавляйте съёмку в тот же объект. Старые номера пикетов сохраняются, при смене направления выполняется перенумерация. Рабочий ZIP содержит DXF каждого листа, каталог с высотами и CSV сверки.</p><h3>Сдача МГГТ</h3><p>Кнопка «Сдача МГГТ · PDF и ZIP» проверяет все листы и создаёт векторный PDF с каталогом и ведомостью. Перед сборкой архива укажите дату подачи, границы участка и документы. ЭП проверяйте отдельно. Отправки на портал нет.</p>'
+    + '<h3>Коды и сокращения</h3><p>Откройте «Коды», чтобы проверить, как программа прочитает TXT, или добавить свои варианты. В «Кодах и связях» под списком съёмок можно выбрать сеть и способ соединения отдельно для каждого файла. Если связей нет, в режиме «Авто» программа предлагает соединить допкоды с последовательными номерами. Проверьте длину и разрывы. Для работы только с указанными связями выберите «Только связи ..».</p>'
     + '<h3>Труба без глубин в номерах</h3><p>Для отдельного участка начните с 4028 и продолжайте кодом 4028.. В «Характеристиках трубы» проверьте наружный диаметр и типы H. Верх и низ вычисляются заново по исходным отметкам. Высоты земли можно ввести по точкам. Съёмки с глубинами локатора обрабатываются в режиме ГНБ.</p>'
     + '<h3>Какие сети</h3><p>Сеть определяется по кодам «Абриса». Сейчас ИЧ строится для <b>телефонной канализации</b> (план, профиль, ведомость колодцев, сверка с проектом) и для <b>кабеля НО / ЭС</b> (план с опорами, трубами и футлярами, ведомость участков). Для <b>закрытого перехода ГНБ</b> — профиль с таблицей, план с длинами, сечения 1-1 и 2-2 с кабелями, штамп, каталог (№, X, Y, H) и протокол бурения. Остальные сети — кабельная канализация, кабельная линия, водопровод, теплосеть, канализация, газопровод, водосток — распознаются и показываются слева; ИЧ для них добавим по образцам. Если в съёмке несколько сетей, выберите нужную слева.</p>'
     + '<h3>Какая нужна съёмка</h3><p>DXF с блоками точек <b>_block2</b> (атрибуты №, H, TXT) или полевой файл .are / .pco. Коды — по «Абрису»:</p>'
@@ -1091,9 +1311,9 @@ function showHelp() {
 // ---------- перетаскивание файлов ----------
 document.addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drag'); });
 document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drag'); });
-document.addEventListener('drop', async e => { e.preventDefault(); document.body.classList.remove('drag'); if($('#submission'))return; S.pickFor=null;for(const f of [...e.dataTransfer.files]) await openFile(f); });
+document.addEventListener('drop', async e => { e.preventDefault(); document.body.classList.remove('drag'); if($('#submission') || $('#codesDialog')?.open)return; S.pickFor=null;for(const f of [...e.dataTransfer.files]) await openFile(f); });
 document.addEventListener('keydown', e => {
-  if ($('#submission') || $('#authorInfo')?.open || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || !$('#svg')) return;
+  if ($('#submission') || $('#authorInfo')?.open || $('#codesDialog')?.open || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || !$('#svg')) return;
   if (e.key === '+' || e.key === '=') zoomAt(1.5); else if (e.key === '-') zoomAt(1 / 1.5); else if (e.key === '0') fitView(S.tab);
 });
 render();

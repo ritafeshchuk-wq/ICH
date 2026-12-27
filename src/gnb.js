@@ -24,9 +24,9 @@ function gnbChains(P) {
   const pts = P.filter(p => p.code === '4028').sort((a, b) => a.n - b.n), chains = [];
   let cur = null;
   pts.forEach(p => {
-    if (!p.link || !cur) { cur = [p]; chains.push(cur); return; }
+    if (!p.link || !cur || p.ses!==cur.at(-1).ses || (p.gap && p.link==='..')) { cur = [p]; chains.push(cur); return; }
     const r = p.link.slice(2).split(',').filter(Boolean).map(Number);
-    if (r.length && !cur.some(q => q.n === r[0])) { const ch = chains.find(c => c.some(q => q.n === r[0])); if (ch) { ch.push(p); cur = ch; return; } }
+    if (r.length && !cur.some(q => q.n === r[0])) { const ch = chains.find(c => c.some(q => q.n === r[0] && q.ses===p.ses)); if (ch) { ch.push(p); cur = ch; } else { cur=[p]; chains.push(cur); } return; }
     cur.push(p);
   });
   return chains.filter(c => c.length >= 2 && c.some(p => p.dep != null));

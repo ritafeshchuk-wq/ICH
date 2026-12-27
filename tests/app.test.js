@@ -496,3 +496,99 @@ test('4028. Пропущенная H, неверный диаметр и оди�
   assert.equal(m.draft,false);assert.equal(m.errors.length,0);
   assert.equal(m.pts[0].depth,1);
 });
+
+test('Труба. Тип H из кода важнее положения точки. Ручная поправка имеет приоритет',()=>{
+  const {api,S,I,root,document}=app();
+  const chooser={tagName:'SELECT',dataset:{filecode:'0',option:'links'},value:'explicit'};
+  document.querySelectorAll=s=>s==='[data-filecode]'?[chooser]:[];
+  const codes=['1н.т.200','1в.т.200','ось_Ø200','пнд_лот200'];
+  const raw=pipeSurvey().map((p,i)=>({...p,txt:codes[i]})), before=JSON.stringify(raw);
+  api.addSurvey('sample.are',raw);
+  assert.match(root.html,/Коды и связи/);
+  assert.equal(S.res.kind,'pipe');
+  const {m,cfg}=S.res;
+  assert.equal(cfg.pattern,'codes');
+  assert.equal(cfg.material,'ПНД');
+  assert.deepEqual(Array.from(m.pts,p=>p.top),[10.2,9,8.1,9.7]);
+  assert.equal(I.buildPipe(S.parsed.pts,{edits:{1:{role:'bottom'}}}).pts[1].top,9.2);
+  chooser.onchange();
+  assert.equal(S.res.runs.length,4);
+  chooser.value='auto';chooser.onchange();
+  assert.equal(S.res.runs.length,1);
+  assert.equal(JSON.stringify(raw),before);
+});
+
+function codesDialog(nodes){
+  const dlg=nodes.get('codesDialog');
+  Object.defineProperty(dlg,'innerHTML',{set(html){
+    for(const [,id] of html.matchAll(/ id="([^"]+)"/g))nodes.set(id,{value:'',querySelectorAll:()=>[]});
+    const box=nodes.get('codeDraft');
+    Object.defineProperty(box,'innerHTML',{set(html){
+      box.rows=Array.from(html.matchAll(/class="codeEdit"/g),()=>{
+        const controls=['key','type','name'].map(key=>({dataset:{key},focus(){}})), remove={};
+        return {controls,querySelectorAll:()=>controls,querySelector:s=>s==='input'?controls[0]:remove};
+      });
+      box.querySelectorAll=()=>box.rows;box.lastElementChild=box.rows.at(-1);
+    }});
+  }});
+  dlg.showModal=()=>{dlg.open=true;};dlg.close=()=>{dlg.open=false;};
+  nodes.get('codesOpen').onclick();
+  return dlg;
+}
+test('Кнопка «Коды». Добавление, проверка, перенос JSON, хранение в проекте и повторное использование',async()=>{
+  const {api,S,nodes,window}=app();
+  const raw=pipeSurvey().map(p=>({...p,txt:'1мв315'}));
+  api.addSurvey('sample.dxf',raw);
+  assert.equal(S.parsed.rejected.length,4);
+  const dlg=codesDialog(nodes);
+  assert.equal(dlg.open,true);
+  nodes.get('codeAdd').onclick();
+  const [key,type,name]=nodes.get('codeDraft').lastElementChild.controls;
+  key.value='в.т.';key.oninput();nodes.get('codesSave').onclick();
+  assert.match(nodes.get('codeMsg').textContent,/уже есть/);
+  key.value='мв, mytop';key.oninput();type.value='top';type.onchange();name.value='Мой верх';name.oninput();
+  const probe=nodes.get('codeProbe');probe.value='1мв315';probe.oninput();
+  assert.match(nodes.get('codeAnswer').textContent,/Ø315 мм.*Мой верх/);
+  nodes.get('codeOut').onclick();
+  const json=new TextDecoder().decode(window.saved.bytes);
+  assert.deepEqual(JSON.parse(json),{ichCodes:1,rows:[{key:'мв, mytop',type:'top',name:'Мой верх'}]});
+  const file=nodes.get('codeFile');
+  const load=async text=>{file.files=[{text:async()=>text}];await file.onchange({target:file});};
+  await load(json);
+  assert.equal(nodes.get('codeDraft').rows.length,1);
+  await load(json.replace('"top"','"bottom"'));
+  assert.match(nodes.get('codeMsg').textContent,/другое назначение/);
+  await load(JSON.stringify({suffixes:[{key:'низ',aliases:'н,мн'}],wells:[{key:'ККС-3',aliases:'мтк,кой'}]}));
+  assert.equal(nodes.get('codeDraft').rows.length,3);
+  nodes.get('codesSave').onclick();
+  assert.equal(dlg.open,false);
+  assert.equal(S.res.m.pts[1].top,9);
+  assert.equal(S.res.cfg.diameter,315);
+  const id=S.job.id;
+  api.exportJob();
+  const rec=JSON.parse(new TextDecoder().decode(window.saved.bytes));
+  assert.equal(rec.set.fieldCodes.length,3);
+  assert.equal(rec.surveys[0].raw[0].txt,'1мв315');
+  await api.closeJob();
+  api.addSurvey('other.pco',raw.map(p=>({...p,txt:'1мн315'})));
+  assert.equal(S.res.m.pts[0].top,10.315);
+  await api.openJob(id);
+  assert.equal(S.res.m.pts[1].top,9);
+  assert.equal(S.set.fieldCodes.length,3);
+});
+test('Допкод при цифровом коде. Пересчёт по новому словарю сохраняет ручную правку',()=>{
+  const {api,S,nodes,document}=app();
+  const diameter={type:'text',dataset:{pipe:'diameter'},value:'400'};
+  document.querySelectorAll=s=>s==='[data-pipe],[data-point]'?[diameter]:[];
+  api.addSurvey('sample.dxf',pipeSurvey().map(p=>({...p,txt:p.txt+'_1мв315'})));
+  assert.equal(S.res.cfg.pattern,'ends');
+  diameter.oninput();
+  codesDialog(nodes);
+  nodes.get('codeAdd').onclick();
+  const [key,type]=nodes.get('codeDraft').lastElementChild.controls;
+  key.value='мв';key.oninput();type.value='top';type.onchange();
+  nodes.get('codesSave').onclick();
+  assert.equal(S.res.cfg.pattern,'codes');
+  assert.equal(S.res.m.pts[1].top,9);
+  assert.equal(S.res.cfg.diameter,'400');
+});
