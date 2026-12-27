@@ -4,7 +4,7 @@
 'use strict';
 
 // ---------------- справочники ----------------
-const WELL_TYPES = { 'kks-1':['ККС-1',1.35,1.03], 'kks-4':['ККС-4',2.39,1.30], 'kks-5':['ККС-5',3.03,1.56], 'kks-2': ['ККСр-2', 1.35, 1.07], 'kks-3': ['ККС-3', 1.95, 1.16] };
+const WELL_TYPES = { 'kks-1':['ККС-1',1.37,1.05], 'kks-4':['ККС-4',2.39,1.30], 'kks-5':['ККС-5',2.99,1.60], 'kks-2': ['ККС-2', 1.35, 1.03], 'kks-3': ['ККС-3', 1.95, 1.16] };
 const PIPE_MARK = d => 'Труба ПНД ПЭ 80 SDR 13,6 d=' + d + 'мм';
 const CASING_WALL = { 325: 0.007, 273: 0.007, 820: 0.010 };
 const R_WELL = 2.0, KX = 2.0, KY = 10.0;
@@ -383,12 +383,16 @@ function build(P0, startN, names, net) {
   const P = P0.map(p => Object.assign({}, p)), by = {}; P.forEach(p => by[p.n] = p);
   const warn = [];
   const wells = P.filter(p => p.code === N.well).map(p => {
-    const near = code => P.filter(q => q.code === code && dist(q, p) < R_WELL).sort((a, b) => dist(a, p) - dist(b, p))[0];
+    const near = code => {
+      const match=P.filter(q=>q.ses===p.ses&&q.code===code&&dist(q,p)<R_WELL&&(code!==N.neck||q.suf==='np'));
+      return match.length===1&&P.filter(q=>q.ses===p.ses&&NETS.some(n=>n.well===q.code||n.chamber===q.code)&&dist(q,match[0])<R_WELL).length===1?match[0]:null;
+    };
     const w = { c: p, top: p.H, suf: p.suf }, q47 = near(N.neck), q99 = near('99');
     w.plate = q47 && ('_' + q47.suf).indexOf('_vp') < 0 ? q47.H : null;
     w.bottom = q99 ? q99.H : null;
-    if (WELL_TYPES[w.suf]) { [w.type, w.L, w.W] = WELL_TYPES[w.suf]; }
-    else { const m = /(\d+[.,]\d+)x(\d+[.,]\d+)/.exec(w.suf); w.type = m ? 'камера' : (w.suf || '?'); w.L = m ? num(m[1]) : 1.35; w.W = m ? num(m[2]) : 1.07; }
+    if (WELL_TYPES[w.suf]) { [w.type, w.L, w.W] = WELL_TYPES[w.suf]; warn.push('Колодец т. '+p.n+' — габарит по справочнику. Сверьте исполнение, форму и обмеры в «По линиям».'); }
+    else { const m = /(\d+[.,]\d+)x(\d+[.,]\d+)/.exec(w.suf); w.type = m ? 'камера' : (w.suf || '?'); w.L = m ? num(m[1]) : null; w.W = m ? num(m[2]) : null; }
+    if(!w.L||!w.W||w.plate==null||w.bottom==null)warn.push('Колодец т. '+p.n+' — неполные обмеры. Сверьте габариты, низ плиты и дно. Для развёрток откройте «По линиям».');
     return w;
   });
   if (wells.length < 2) throw new Error('В съёмке меньше двух колодцев (код ' + N.well + '). Найдено: ' + wells.length + '.');
@@ -1092,7 +1096,7 @@ function drawPlan(D, order, route) {
     const dd = dirs.get(w) || [[1, 0]]; let ux = 0, uy = 0; dd.forEach(d => { ux += d[0]; uy += d[1]; });
     const u = Math.abs(ux) + Math.abs(uy) > 1e-6 ? unit([0, 0], [ux, uy]) : dd[0];
     let n = [-u[1], u[0]]; const cx = w.c.x, cy = w.c.y, a = w.L / 2, b = w.W / 2;
-    D.poly(L.route, [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => [cx + u[0] * i * a + n[0] * j * b, cy + u[1] * i * a + n[1] * j * b]), 7, true);
+    if(w.L&&w.W)D.poly(L.route, [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => [cx + u[0] * i * a + n[0] * j * b, cy + u[1] * i * a + n[1] * j * b]), 7, true);
     D.circle(L.route, cx, cy, 0.45, 7); D.circle(L.route, cx, cy, 0.35, 7);
     if (n[1] < 0) n = [-n[0], -n[1]];
     const lx = cx + n[0] * 7, ly = cy + n[1] * 7;
@@ -1127,9 +1131,11 @@ function drawProfile(D, order, route, X0, YB) {
   });
   for (let i = 1; i < cols.length; i++) { const a = cols[i - 1], b = cols[i], w = (b.st - a.st) * KX; D.text(L.val, fnum(b.st - a.st), (X(a.st) + X(b.st)) / 2, mid(6), 2.0, w < 8 ? 90 : 0, 1, 7); }
   order.forEach((w, i) => {
-    const x = X(w.st), a = w.L / 2 * KX, bot = w.bottom != null ? w.bottom : w.top - 2, plate = w.plate != null ? w.plate : w.top - 0.4;
+    const x = X(w.st), a = w.L / 2 * KX, bot = w.bottom, plate = w.plate;
+    if(a>0 && bot!=null && plate!=null && bot<plate && plate<w.top){
     D.poly(L.net, [[x - a, Y(bot)], [x + a, Y(bot)], [x + a, Y(plate)], [x - a, Y(plate)]], 7, true);
     D.poly(L.net, [[x - 0.7, Y(plate)], [x - 0.7, Y(w.top)], [x + 0.7, Y(w.top)], [x + 0.7, Y(plate)]], 7);
+    }else D.text(L.net,'Нет обмера',x,Y(w.top)-4,1.9,0,1,1);
     D.text(L.net, w.name, x, Y(w.top) + 9, 2.5, 0, 1, 7); D.text(L.net, w.type, x, Y(w.top) + 5, 2.5, 0, 1, 7);
     D.text(L.val, fnum(w.top), x - 1.6, mid(0), 2.5, 90, 1, 7);
     if (w.bottom != null) D.text(L.val, fnum(w.bottom), x - 1.6, mid(2), 2.5, 90, 1, 7);
@@ -1309,7 +1315,7 @@ const DEMO_PROJECT = { object: 'Пример (условные данные)', w
   spans: [{ n: 1, d: 110, len: 39.50 }, { n: 1, d: 110, len: 39.40, casing: { D: 325, L: 23.0 } }, { n: 1, d: 110, len: 37.30 }] };
 
 // сведения об авторе: подпись и отпечаток — как в «Абрисе» и других программах автора; удалять и изменять нельзя
-const APP = { name: 'ИЧ', version: '1.6.0', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
+const APP = { name: 'ИЧ', version: '1.7.0', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
 APP.notice = '© ' + APP.author + ', ' + APP.year + '. Все права защищены. Отпечаток автора ' + APP.authorMark;
-window.ICH = { APP, rnd, zip, xe, unit, cp1251, drawNotes, catalogXlsx, NETS, detectNets, surveyLinks, cableGroups, directPipePoints, compOf, FIELD_CODES, codeModes, linkModes, codeTypes, fieldKey, fixedCode, langIndex, networkGraph, buildLine, drawLine, drawLineTable, decode, readDXF, readARE, parsePoints, build, compare, Dwg, drawPlan, drawProfile, drawWells, toDXF, toSVG, fnum, num, esc, demo, DEMO_PROJECT };
+window.ICH = { APP, WELL_TYPES, rnd, zip, xe, unit, cp1251, drawNotes, catalogXlsx, NETS, detectNets, surveyLinks, cableGroups, directPipePoints, compOf, FIELD_CODES, codeModes, linkModes, codeTypes, fieldKey, fixedCode, langIndex, networkGraph, buildLine, drawLine, drawLineTable, decode, readDXF, readARE, parsePoints, build, compare, Dwg, drawPlan, drawProfile, drawWells, toDXF, toSVG, fnum, num, esc, demo, DEMO_PROJECT };
 })();

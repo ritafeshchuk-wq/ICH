@@ -1088,17 +1088,19 @@ function sheetControls(pack,sheet,page){
   const stampPanel='<details class="rtSettings" id="fsStamp"><summary>Штамп всех листов</summary>'+
     fields.slice(0,2).map(([k,t])=>input(k,t)).join('')+'<div class="rtEnds">'+fields.slice(2).map(([k,t])=>input(k,t)).join('')+'</div>'+
     '<p class="fine">Общие реквизиты объекта используются и в обычном режиме.</p>'+apply+'</details>';
-  if(!sheet)return stampPanel+'<p class="fine">Выберите линию, чтобы проверить полный лист и поправить отметки.</p>';
+  const rooms=I.heat.controls(sheet)+I.roomControls(pack,sheet);
+  if(!sheet)return rooms+stampPanel+'<p class="fine">Выберите линию, чтобы проверить полный лист и поправить отметки.</p>';
+  const lowField=!sheet.ducts.length&&(sheet.nodes.length>0||['tk','kk'].includes(sheet.l.net));
   const rowField=(r,k,ph)=>'<input data-elev="'+r.no+'" data-col="'+k+'" inputmode="decimal" aria-label="'+
-    (k==='z'?'Z профиля':'Земля')+' т. '+r.no+'" value="'+esc(r.edit[k])+'" placeholder="'+fmtValue(ph)+'">';
+    (k==='z'?'Z профиля':k==='blockLow'?'Низ блока':'Земля')+' т. '+r.no+'" value="'+esc(r.edit[k])+'" placeholder="'+fmtValue(ph)+'">';
   function fmtValue(v){return v==null?'—':fnum(v,3);}
   const rows=sheet.rows.map(r=>'<tr><td>'+r.no+'</td><td>'+fnum(r.srcH,3)+'</td><td><select aria-label="Тип Z т. '+r.no+'" data-elev="'+r.no+'" data-col="role">'+
     '<option value="">'+esc(I.sheetRoles[r.autoRole])+' · авто</option>'+
     Object.entries(I.sheetRoles).map(([k,v])=>'<option value="'+k+'"'+(r.edit.role===k?' selected':'')+'>'+v+'</option>').join('')+'</select></td>'+
-    '<td>'+rowField(r,'z',r.autoZ)+'</td><td>'+rowField(r,'ground',r.autoGround)+'</td></tr>').join('');
-  return notice+stampPanel+'<details class="rtSettings" id="fsHeights"><summary>Отметки профиля и земли · Л'+sheet.l.id+'</summary>'+
-    terrain+'<p class="fine">H — исходная съёмка. Z — отметка выбранной поверхности для листов. При смене типа укажите соответствующую Z. Пустое поле возвращает расчёт. Стыки общие для всех линий. Правки на листе не меняют протокол ГНБ.</p>'+
-    '<div class="rtTable fsEdit"><table class="sum"><thead><tr><th>№</th><th>H</th><th>Тип Z</th><th>Z</th><th>Земля</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+    '<td>'+rowField(r,'z',r.autoZ)+'</td><td>'+rowField(r,'ground',r.autoGround)+'</td>'+(lowField?'<td>'+rowField(r,'blockLow',null)+'</td>':'')+'</tr>').join('');
+  return notice+rooms+stampPanel+'<details class="rtSettings" id="fsHeights"><summary>Отметки профиля и земли · Л'+sheet.l.id+'</summary>'+
+    terrain+(sheet.ducts.length?'<p class="fine">При включённом канале его верх задаётся в «Каналах теплосети» вместо Z промежуточных точек. Земля берётся из этой таблицы.</p>':'')+'<p class="fine">H — исходная съёмка. Z — отметка выбранной поверхности для листов. При смене типа укажите соответствующую Z. Пустое поле возвращает расчёт. Стыки общие для всех линий. Правки на листе не меняют протокол ГНБ.'+(lowField?' Низ блока вводите по обмеру в точках типа «верх». У люка задайте данные каждого ввода отдельно.':'')+'</p>'+
+    '<div class="rtTable fsEdit"><table class="sum"><thead><tr><th>№</th><th>H</th><th>Тип Z</th><th>Z</th><th>Земля</th>'+(lowField?'<th>Низ блока</th>':'')+'</tr></thead><tbody>'+rows+'</tbody></table></div>'+
     '<div class="row"><button id="fsApply" class="btn small primary">Обновить профиль</button></div></details>';
 }
 
@@ -1118,6 +1120,7 @@ function bindSheets(pack,sheet,page,show,out,base){
   document.querySelectorAll('[data-elev]').forEach(el=>el.oninput=()=>{
     const r=sheet.rows[+el.dataset.elev-1],d=S.proj.sheetPoints||={};
     const edit=d[r.key]||={};
+    if(r.node&&S.proj.rooms?.[r.key])S.proj.rooms[r.key].confirmed=false;
     if(el.value.trim())edit[el.dataset.col]=el.value;
     else delete edit[el.dataset.col];
     if(!Object.keys(edit).length)delete d[r.key];
@@ -1126,35 +1129,69 @@ function bindSheets(pack,sheet,page,show,out,base){
   if($('#fsLayer'))$('#fsLayer').onchange=e=>{S.set.sheetLayer=e.target.value;update();refresh();};
   $('#fsRefresh').onclick=refresh;
   if($('#fsApply'))$('#fsApply').onclick=refresh;
-  if(page)for(const id of ['map','profile','table'])$('#fs-'+id).onclick=()=>fitView(id);
+  const restore=()=>{
+    if(!sheet||S.routeD!==page.D)show(sheet?.l.id||0);
+  };
+  if(page)for(const id of ['map','profile','table'])$('#fs-'+id).onclick=()=>{restore();fitView(id);};
+  I.heat.bind(S,sheet,update,refresh,d=>{
+    const current=I.fullRoutes(S,pack.model).ducts.find(t=>t.key===d.key);
+    if(!current)return refresh();
+    S.routeD=I.heat.draw(current).D;
+    $('#svg').innerHTML='<g fill="none">'+I.routeSheetSVG(S.routeD)+'</g>';
+    fitView('plan');
+    const heading=$('.rtLabel');if(heading)heading.textContent='Канал К'+current.id;
+    const help=$('.rtLegend');if(help)help.textContent='Чтобы вернуться, выберите линию слева.';
+  });
+  I.bindRooms(S,pack,update,refresh,n=>{
+    const current=dirty?I.fullRoutes(S,pack.model).nodes.find(t=>t.key===n.key):n;
+    if(!current)return refresh();
+    const d=I.drawRoom(current).D;
+    S.routeD=d;
+    $('#svg').innerHTML='<g fill="none">'+I.routeSheetSVG(d)+'</g>';
+    fitView('plan');
+    const heading=$('.rtLabel');if(heading)heading.textContent='Узел У'+current.id;
+    const help=$('.rtLegend');if(help)help.textContent='Чтобы вернуться, выберите линию слева.';
+  });
   // При выгрузке пересчитываем введённые значения даже до перерисовки экрана.
   function compile(only,fn){
     const data=dirty?I.fullRoutes(S,pack.model):pack;
     const selected=only?[data.sheets[sheet.l.id-1]]:data.sheets;
     const pages=selected.map(s=>!dirty&&s===sheet?page:I.buildRouteSheet(s));
+    const nodes=data.detail?(only?selected[0].nodes:data.nodes):[];
     const drafts=pages.filter(p=>p.draft).length;
     if(drafts)toast('Листов с пометкой «Черновик» — '+drafts+'. Проверьте замечания.');
-    return fn(data,selected,pages,drafts);
+    return fn(data,selected,pages,nodes,selected.flatMap(s=>s.ducts));
   }
   const book=d=>I.fullRouteBook(d,base);
   const pdf=pages=>I.fullRoutePDF(pages);
   const single='Л'+(sheet?.l.id||1);
-  const archive=all=>compile(false,(data,sheets,pages)=>{
+  const withRooms=(_d,_s,p,nodes,ducts)=>pdf([...p,...nodes.map(I.drawRoom),...ducts.map(I.heat.draw)]);
+  const archive=all=>compile(false,(data,sheets,pages,nodes,ducts)=>{
     const files=all?[['Ведомости.xlsx',book(data)]]:[];
     for(const [i,p] of pages.entries()){
       const layer=I.routeLayer(sheets[i].l)+(p.draft?'_Черновик':'');
       files.push([layer+'.dxf',I.toDXF(p.D)]);
       if(all)files.push([layer+'.pdf',pdf([p])]);
     }
+    for(const n of nodes){
+      const detail=I.drawRoom(n), stem='Узел_У'+n.id+(detail.draft?'_Черновик':'');
+      files.push([stem+'.dxf',I.toDXF(detail.D)]);
+      if(all)files.push([stem+'.pdf',pdf([detail])]);
+    }
+    for(const d of ducts){
+      const detail=I.heat.draw(d),stem='Канал_Л'+d.sheet+'_К'+d.id+(detail.draft?'_Черновик':'');
+      files.push([stem+'.dxf',I.toDXF(detail.D)]);
+      if(all)files.push([stem+'.pdf',pdf([detail])]);
+    }
     return I.zip(files);
   });
   out('#rtExcel',()=>compile(false,d=>book(d)),'ведомости ИЧ.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  out('#rtPDF',()=>compile(false,(_d,_s,p)=>pdf(p)),'листы ИЧ.pdf','application/pdf');
+  out('#rtPDF',()=>compile(false,withRooms),'листы ИЧ.pdf','application/pdf');
   out('#rtDXF',()=>archive(false),'DXF по линиям.zip','application/zip');
   out('#rtZip',()=>archive(true),'комплект по линиям.zip','application/zip');
   if(sheet){
     out('#rtSingleDXF',()=>compile(true,(_d,_s,p)=>I.toDXF(p[0].D)),single+' — ИЧ.dxf','application/dxf');
-    out('#rtSinglePDF',()=>compile(true,(_d,_s,p)=>pdf(p)),single+' — ИЧ.pdf','application/pdf');
+    out('#rtSinglePDF',()=>compile(true,withRooms),single+' — ИЧ.pdf','application/pdf');
   }
 }
 
@@ -1214,7 +1251,7 @@ function renderRoutes(){
     '<button class="btn primary" id="rtPDF">PDF · все листы</button><button class="btn" id="rtExcel">Excel · ведомости</button>'+
     '<button class="btn" id="rtDXF">DXF · все листы ZIP</button><button class="btn" id="rtZip">ZIP · весь комплект</button>'+
     (selected?'<button class="btn" id="rtSingleDXF">DXF · Л'+selected.id+'</button><button class="btn" id="rtSinglePDF">PDF · Л'+selected.id+'</button>':'')+'</div>'+
-    '<p class="fine">Для каждой линии свой лист. В комплекте отдельные PDF и DXF, общая книга Excel. Подоснова включается при наличии.</p>'+
+    '<p class="fine">Для каждой линии свой лист. В комплекте отдельные PDF и DXF, общая книга Excel. Подоснова включается при наличии. Узлы добавляются к PDF и ZIP по одному разу. DXF одной линии содержит только её лист.</p>'+
     '<p class="issue" id="fsPending" hidden>Обновите просмотр. Выгрузка учтёт введённые правки.</p>':lines.length?'<div class="rtExports">'+
     '<button class="btn primary" id="rtExcel">Excel · все линии</button><button class="btn" id="rtPDF">PDF · все листы</button>'+
     '<button class="btn" id="rtDXF">Общий DXF</button><button class="btn" id="rtZip">ZIP · по линиям</button>'+
@@ -1272,6 +1309,7 @@ function renderRoutes(){
   }
   }
   bindView(selected?null:e=>{
+    if(S.routeD!==drawing)return;
     const r=$('#svg').getBoundingClientRect(),[x,y,w,h]=S.view, k=Math.max(w/r.width,h/r.height);
     const px=x+w/2+(e.clientX-r.left-r.width/2)*k,py=-y-h/2-(e.clientY-r.top-r.height/2)*k;
     let best=10*k,which=0;
@@ -1379,7 +1417,7 @@ function topBar() {
     (S.set.splitRoutes?'Обычный режим':'По линиям')+'</button>':'<button class="btn rtOpen" id="routeDemo">Пример с ветками</button>';
   return '<header class="top"><div class="brand"><span class="mark">ИЧ</span><span class="sep"></span><span class="sub">исполнительный чертёж<br>по съёмке</span></div>'
     + '<div class="top-info">' + (S.file ? esc(S.file) : 'съёмка → план, профиль, ведомость и сверка с проектом') + '</div>'
-    + '<div class="top-actions"><button class="btn ghost" id="jobs" title="Список сохранённых проектов ИЧ">Проекты</button><button class="btn" id="open">' + (S.job ? 'Добавить съёмку…' : 'Открыть съёмку…') + '</button><button class="btn' + (S.geo ? ' ghost' : '') + '" id="geotop" title="Геоподоснова МГГТ в DXF — обязательна для ИЧ">' + (S.geo ? 'Геоподоснова ✓' : 'Геоподоснова…') + '</button><button class="btn ghost" id="projtop" title="Рабочая документация: PDF для просмотра, DXF для сопоставления трассы, опор и спецификации">РД (проект)…</button>'+routes+'<button class="btn auditLaunch" id="auditOpen" aria-haspopup="dialog">Авточекер</button><button class="btn" id="codesOpen" aria-haspopup="dialog">Коды</button><button class="btn ghost" id="lineDemo">Пример НО</button><button class="btn ghost" id="demo">Пример ТК</button><button class="btn ghost" id="help">Справка</button></div></header>'
+    + '<div class="top-actions"><button class="btn ghost" id="jobs" title="Список сохранённых проектов ИЧ">Проекты</button><button class="btn" id="open">' + (S.job ? 'Добавить съёмку…' : 'Открыть съёмку…') + '</button><button class="btn' + (S.geo ? ' ghost' : '') + '" id="geotop" title="Геоподоснова МГГТ в DXF — обязательна для ИЧ">' + (S.geo ? 'Геоподоснова ✓' : 'Геоподоснова…') + '</button><button class="btn ghost" id="projtop" title="Рабочая документация: PDF для просмотра, DXF для сопоставления трассы, опор и спецификации">РД (проект)…</button>'+routes+'<button class="btn auditLaunch" id="auditOpen" aria-haspopup="dialog">Авточекер</button><button class="btn" id="codesOpen" aria-haspopup="dialog">Коды</button><button class="btn ghost" id="lineDemo">Пример НО</button><button class="btn ghost" id="demo">Пример ТК</button><button class="btn ghost" id="roomDemo">ТК с развёртками</button><button class="btn ghost" id="utilityDemo">Камеры и канал</button><button class="btn ghost" id="help">Справка</button></div></header>'
     + '<dialog id="auditDialog" aria-label="Авточекер ИЧ"></dialog><dialog id="codesDialog" aria-label="Справочник кодов"></dialog>'+authorFooter();
 }
 // ---------- что нужно для корректной ИЧ: подсказка на старте и в работе ----------
@@ -1513,6 +1551,13 @@ function bindTop() {
   };
   if($('#routesOpen'))$('#routesOpen').onclick=switchRoutes;
   if($('#routeDemo'))$('#routeDemo').onclick=openRouteDemo;
+  for(const name of ['roomDemo','utilityDemo'])$('#'+name).onclick=()=>{
+    saveJobNow();S.job=null;resetSession();
+    if(S.pdf)URL.revokeObjectURL(S.pdf.url);
+    S.geo=S.pdf=S.pendingRD=null;
+    try{localStorage.removeItem('ich.job');}catch(e){}
+    I[name](S);compute();render();
+  };
   $('#auditOpen').onclick=audit;
   if($('#auditHere'))$('#auditHere').onclick=audit;
   $('#codesOpen').onclick=showCodes;

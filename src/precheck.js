@@ -7,6 +7,8 @@ const PRECHECK_SOURCES=[
   ['Сводный план Москвы, п. 1.3','https://base.garant.ru/414839865/62ca3c9a93aac147338fa0b3dccb5683/'],
   ['Регламент с 19.01.2027','https://base.garant.ru/414839865/a496d02287c1e8a2f8df9041972293a4/'],
   ['СП 126, раздел 10 и В.1','https://meganorm.ru/mega_doc/norm_update_26042025/akt_forma/0/sp_126_13330_2017_svod_pravil_geodezicheskie_raboty_v.html'],
+  ['ГОСТ Р 51872-2024, приложения Г и Д','https://gostguru.com/documents/gost-r-51872-2024'],
+  ['ГОСТ 21.705-2016, раздел 9 и приложения Г, Д. Рабочие чертежи теплосетей','https://helpeng.ru/public/normdoc/spds/gost_21.705-2016.pdf'],
   ['ГОСТ Р 51872-2024, раздел 6','https://base.garant.ru/411010194/'],
   ['СП 341, приложение К','https://meganorm.ru/mega_doc/norm_update_01092026/akt_forma/0/sp_341_1325800_2017_svod_pravil_podzemnye_inzhenernye.html']
 ];
@@ -232,12 +234,22 @@ function evaluate(S,pack,cache){
       }
       for(const msg of m.warn)all('warning','Разбивка',msg);
       if(S.set.fullRouteSheets&&m.lines.length){
-        const sheets=I.fullRoutes(S,m).sheets;
+        const details=I.fullRoutes(S,m),sheets=details.sheets;
+        for(const n of details.nodes){
+          const tag='У'+n.id+' · '+n.name;
+          for(const issue of n.errors)all('error',tag,issue);
+          for(const issue of n.warn)all('warning',tag,issue);
+          if(n.plan&&(n.g?.area??n.L*n.W*(n.round?Math.PI/4:1))>=4)all('manual',tag,'На плане 1:500 проверьте масштабный контур, углы и смещение люка.');
+          all('manual',tag,'Проверьте план, разрез, привязки и направления всех вводов, оборудование и согласование с РД.'+
+            (n.net==='tk'||n.net==='kk'?' Сверьте развёртки стен, материал и состав блока по пролётам.':''));
+        }
+        for(const d of details.ducts)all('manual',d.name,'Сверьте ось канала, наружные грани камер, отметки плит, трубы, стыки, дренаж и опоры с РД.');
+        if(details.nodes.length||details.ducts.length)all('manual','Профили','По РД сверьте оба масштаба, проектные и фактические отметки, пересечения, покрытия, уклоны, футляры и состав каждого пролёта.');
         for(const sheet of sheets){
           const tag='Лист Л'+sheet.l.id;
           for(const issue of sheet.issues)all('warning',tag,issue);
           if(sheet.gaps)all('manual',tag,'Отдельных узлов или разрывов профиля — '+sheet.gaps+'. Сверьте типы отметок и вводы.');
-          const changed=sheet.rows.filter(r=>r.edit.z||r.edit.ground||r.edit.role);
+          const changed=sheet.rows.filter(r=>r.edit.z||r.edit.ground||r.edit.role||r.edit.blockLow);
           if(changed.length)all('manual',tag,'Ручные правки листа в т. '+changed.map(r=>r.no).join(', ')+'. Проверьте соответствие КГС и протоколу.');
         }
       }

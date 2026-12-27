@@ -4,6 +4,7 @@
 'use strict';
 const I=window.ICH, fmt=I.fnum, finite=Number.isFinite;
 const roles={raw:'съёмка',top:'верх',bottom:'низ',axis:'ось',invert:'лоток',cable:'кабель',well:'люк',pole:'опора',node:'узел',floor:'дно'};
+const surfaceTitle=r=>r.channel?'верх к.':roles[r.role];
 const separate=key=>['well','pole','node','floor'].includes(key);
 const clean=s=>String(s??'').replace(/[\x00-\x1f]+/g,' ').replace(/\s+/g,' ').trim();
 const number=v=>/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(String(v??'').trim())?I.num(v):null;
@@ -15,9 +16,9 @@ const note=l=>l.from?'Точка 1 от '+I.routeLink(l.from)+(l.to?' до '+I.r
 const pointKey=(S,p,id)=>JSON.stringify([id,I.routeKey(p,S),p.txt,p.H]);
 function typeOf(p,id,cfg){
   if(pole(p))return 'pole';
-  if(I.NETS.some(n=>n.well===p.code))return 'well';
+  if(I.NETS.some(n=>n.well===p.code)||p.code==='net:well')return 'well';
   if(p.code==='99')return 'floor';
-  if(I.NETS.some(n=>n.chamber===p.code||n.neck===p.code)||['well','chamber','cover'].includes(id))return 'node';
+  if(p.code==='net:chamber'||I.NETS.some(n=>n.chamber===p.code||n.neck===p.code)||['well','chamber','cover'].includes(id))return 'node';
   if(roles[p.heightRole])return p.heightRole;
   if(roles[cfg?.role])return cfg.role;
   if(id==='tk'&&['478','4028'].includes(p.code))return 'top';
@@ -98,7 +99,9 @@ function elevations(S,m,geo){
       spec?spec.n+'×Ø'+spec.d:values.outer?(values.count?values.count+'×':'')+'Ø'+values.outer:'',
       values.flow,values.pressure,values.section,values.cable,values.voltage?values.voltage+' кВ':'',values.support,values.device,values.owner,values.channel,values.cables?values.cables+' каб.':'']);
     const depth=!separate(role)&&ground!=null&&z!=null?ground-z:null;
-    return {p,no,st,key,srcH,edit,role,autoRole,autoZ,autoGround,z,ground,gsrc,zsrc,depth,check,mark,code:clean(p.txt),sources:p.sources.map(I.routeSource).join(', ')};
+    const low=number(edit.blockLow);
+    const blockLow=role==='top'&&finite(z)&&finite(low)&&low<z&&z-low<=100?low:null;
+    return {p,no,st,key,srcH,edit,blockLow,role,autoRole,autoZ,autoGround,z,ground,gsrc,zsrc,depth,check,mark,code:clean(p.txt),sources:p.sources.map(I.routeSource).join(', ')};
   }
   return {row,surface};
 }
@@ -125,6 +128,8 @@ function fullRoutes(S,m){
     };
     describe(r=>!finite(r.z),'Нет отметки профиля');
     describe(r=>!finite(r.ground),'Нет отметки земли');
+    describe(r=>clean(r.edit.blockLow)&&!finite(r.blockLow),'Проверьте низ блока и тип Z его верха');
+    if(l.net==='tk'||l.net==='kk')describe(r=>r.role==='top'&&!finite(r.blockLow),'Уточните низ блока');
     describe(r=>r.role==='raw','Проверьте тип H');
     if(l.net!=='power')describe(r=>r.depth<-.001&&!separate(r.role),'Отметка выше земли');
     if(rows.some(r=>r.check))issues.push(...unique(rows.map(r=>r.check)));
@@ -142,7 +147,7 @@ function fullRoutes(S,m){
     const ties=links.get(l.id);
     return {l,rows,issues,stamp,mark,ties,gaps,count:m.lines.length,geo};
   });
-  return {sheets,surface,model:m};
+  return I.addRooms(S,{sheets,surface,model:m});
 }
 function sheetBook(pack,name){
   const {sheet,finish}=I.reportWorkbook(35);
@@ -154,11 +159,12 @@ function sheetBook(pack,name){
   for(const {l,rows,issues,ties,stamp} of list){
     sheet('Л'+l.id,partName(l)+' · '+l.network+' · '+clean(stamp.object||name),ties.join(' · '),
       'Все отметки и длины в метрах. h = земля минус Z. i от предыдущей точки. '+(issues.length?'Черновик. '+issues.join(' / '):''),
-      [8,11,15,15,12,13,12,12,12,12,11,12,17,20,22,25,32],
-      ['№','№ прибора','X (север)','Y (восток)','H прибора','Тип Z','Z профиля','Земля','h до Z','S от начала','Шаг','i, промилле','Источник Z','Источник земли','Код','Выезды / №','Характеристика'],
-      rows.map(r=>[r.no,r.p.n0??r.p.n,r.p.y,r.p.x,r.srcH,roles[r.role],r.z,r.ground,r.depth,r.st,r.ds,r.slope,r.zsrc,r.gsrc,r.code,r.sources,r.mark]),
-      [2,3,4,6,7,8,9,10,11]);
+      [8,11,15,15,12,13,12,12,12,12,11,12,17,20,22,25,32,14],
+      ['№','№ прибора','X (север)','Y (восток)','H прибора','Тип Z','Z профиля','Земля','h до Z','S от начала','Шаг','i, промилле','Источник Z','Источник земли','Код','Выезды / №','Характеристика','Низ блока'],
+      rows.map(r=>[r.no,r.p.n0??r.p.n,r.p.y,r.p.x,r.srcH,surfaceTitle(r),r.z,r.ground,r.depth,r.st,r.ds,r.slope,r.zsrc,r.gsrc,r.code,r.sources,r.mark,r.blockLow]),
+      [2,3,4,6,7,8,9,10,11,17]);
   }
+  I.roomBook(pack,sheet);I.heat.book(pack,sheet);
   if(pack.model.warn.length)sheet('Проверить','Проверка связей','Все включённые выезды','Уточните по проекту до выпуска.',[10,120],['№','Замечание'],pack.model.warn.map((w,i)=>[i+1,clean(w)]),[]);
   return finish();
 }
@@ -175,6 +181,13 @@ function geometry(s){
   for(const {p} of rows){
     x0=Math.min(x0,p.x);x1=Math.max(x1,p.x);y0=Math.min(y0,p.y);y1=Math.max(y1,p.y);
   }
+  for(const n of s.nodes)if(n.plan){
+    const R=Math.hypot(n.L,n.W)/2+Math.hypot(n.ex,n.ey);
+    x0=Math.min(x0,n.p.x-R);x1=Math.max(x1,n.p.x+R);y0=Math.min(y0,n.p.y-R);y1=Math.max(y1,n.p.y+R);
+  }
+  for(const d of s.ducts)if(d.valid)for(const {p} of d.rows){
+    x0=Math.min(x0,p.x-d.W);x1=Math.max(x1,p.x+d.W);y0=Math.min(y0,p.y-d.W);y1=Math.max(y1,p.y+d.W);
+  }
   const sizes=[[420,297,'А3'],[594,420,'А2'],[841,594,'А1'],[1189,841,'А0']];
   const [W,H,format]=sizes.find(([w,h])=>rows.length<=Math.floor((h-130)/6)&&
     (x1-x0)*2<=w-246&&(y1-y0)*2<=h*.49-57&&l.length*2<=w-250)||sizes.at(-1);
@@ -182,7 +195,7 @@ function geometry(s){
   const width=W+(blocks-1)*192;
   const left=18,right=W-202,top=39,bottom=Math.max(Math.round(H*.44),Math.min(Math.round(H*.49),Math.ceil((y1-y0)*2+60)));
   const ratio=Math.max((x1-x0)/(right-left-24),(y1-y0)/(bottom-top-20))*1000;
-  const scale=ratio<=90?100:ratio<=185?200:scaleFor(Math.max(500,ratio));
+  const scale=ratio<=90?100:ratio<=200?200:scaleFor(Math.max(500,ratio));
   const k=1000/scale;
   const X0=(x0+x1)/2-(left+right)/(2*k),Y0=(y0+y1)/2-(H-(top+bottom)/2)/k;
   return {W:width,H,format:blocks>1?width+'×'+H+' мм':format,blocks,left,right,top,bottom,
@@ -226,6 +239,7 @@ function buildSheet(s){
     if(!issues.includes(reason))issues.push(reason);
   }
   if(!D.geoN)s.issues=issues;
+  I.roomMap(D,s,win);I.heat.map(D,s,win);
   const axisLayer=I.routeLayer(l);
   D.poly(axisLayer,rows.map(({p})=>[p.x,p.y]),1);D.e.at(-1).weight=.55;
   for(const [i,r] of rows.entries()){
@@ -255,15 +269,25 @@ function buildSheet(s){
   // поверхности не соединяем. Редкие подписи не удаляют точек из ведомости.
   const profileTop=U+13, bottom=H-88, baseX=A+21, endX=B-6;
   const span=endX-baseX;
-  const hx=scaleFor(Math.max(10,l.length*1000/span));
+  const rp=I.roomProfileData(s),required=Math.max(10,(rp.end-rp.begin)*1000/span);
+  const desired=k=>s.nodes.length||s.ducts.length?number(s.scales[k]):null;
+  const scale=(k,min)=>desired(k)>=min&&desired(k)<=50000?desired(k):scaleFor(min);
+  const hx=scale('h',required);
   let min=Infinity,max=-Infinity;
-  for(const r of rows)for(const z of [r.z,r.ground])if(finite(z)){min=Math.min(z,min);max=Math.max(z,max);}
+  for(const r of rows)for(const z of [r.z,r.ground,r.blockLow])if(finite(z)){min=Math.min(z,min);max=Math.max(z,max);}
+  for(const {n} of rp.items){min=Math.min(min,n.floor);max=Math.max(max,n.rim);}
+  for(const d of s.ducts)for(const t of d.stations)if(t.ready){min=Math.min(min,t.bottom);max=Math.max(max,t.roof);}
   const hasHeight=finite(min);
   if(!hasHeight)min=max=0;
-  const vz=scaleFor(Math.max(10,(max-min+.2)*1000/(bottom-profileTop-10)));
+  const vz=scale('v',Math.max(10,(max-min+.2)*1000/(bottom-profileTop-10)));
+  if((desired('h')&&desired('h')!==hx)||(desired('v')&&desired('v')!==vz)){
+    const msg='Масштаб РД не помещается либо вне диапазона. Применён 1:'+hx+' / 1:'+vz+'.';
+    if(!issues.includes(msg))issues.push(msg);if(!s.issues.includes(msg))s.issues.push(msg);
+  }
   const yMid=(profileTop+bottom)/2,zMid=(min+max)/2;
   const yy=z=>yMid-(z-zMid)*1000/vz;
-  const xx=r=>baseX+r.st*1000/hx;
+  const xSt=st=>baseX+(st-rp.begin)*1000/hx;
+  const xx=r=>xSt(r.st);
   const tick=scaleFor(10*vz)/1000;
   const z0=zMid-(bottom-yMid)*vz/1000, z1=zMid+(yMid-profileTop)*vz/1000;
   label(L.profile,'02   ПРОДОЛЬНЫЙ ПРОФИЛЬ',A,U+7,2.85,blue);
@@ -297,17 +321,28 @@ function buildSheet(s){
       if(a&&finite(a.ground))rule(L.ground,xx(a),yy(a.ground),x,yy(r.ground),green,.35);
       D.circle(L.ground,X(x),Y(yy(r.ground)),.59/k,green);
     }
+    if(finite(r.blockLow)){
+      const lowLayer='ИЧ_Низ_блока';
+      if(r.link&&finite(a.blockLow))rule(lowLayer,xx(a),yy(a.blockLow),x,yy(r.blockLow),blue,.28);
+      D.circle(lowLayer,X(x),Y(yy(r.blockLow)),.43/k,blue);
+    }
     if(finite(r.z)){
       if(r.link)rule(L.profile,xx(a),yy(a.z),x,yy(r.z),blue,.48);
       if(separate(r.role))rect(L.profile,x-.95,yy(r.z)-.95,x+.95,yy(r.z)+.95,30,.3);
       else D.circle(L.profile,X(x),Y(yy(r.z)),.72/k,blue);
     }
   }
+  I.roomProfile(rp,xSt,yy,rule,label);I.heat.profile(s,xSt,yy,rule);
   D.box.profile=box(A-2,U+1,B+2,bottom+41);
   // Ведомость расположена рядом с планом и профилем. Для длинного хода
   // добавляем колонки на том же листе без потери точек или сброса номеров.
   const xStart=B+8, limit=Math.floor((H-130)/6), cellH=6;
   const cells=[['№',8],['В / №',18],['X',22],['Y',22],['S',15],['Тип Z',16],['Z',17],['Земля',17],['h',14],['Шаг',14],['i, ‰',14]];
+  const showLow=rows.some(r=>finite(r.blockLow));
+  if(showLow){
+    cells[1][1]=14;cells[2][1]=19;cells[3][1]=19;cells[4][1]=13;cells[5][1]=13;
+    cells.splice(7,0,['Низ',15]);
+  }
   const width=cells.reduce((a,b)=>a+b[1],0);
   let endY=0;
   for(let j=0;j<lay.blocks;j++){
@@ -326,11 +361,12 @@ function buildSheet(s){
     for(const [i,r] of data.entries()){
       const y=firstY+i*cellH;
       if(i)rule(L.table,x,y,x+width,y,8,.11);
-      const values=[r.no,(r.p.ses+1)+' / '+(r.p.n0??r.p.n),fmt(r.p.y,3),fmt(r.p.x,3),fmt(r.st,2),roles[r.role],
+      const values=[r.no,(r.p.ses+1)+' / '+(r.p.n0??r.p.n),fmt(r.p.y,3),fmt(r.p.x,3),fmt(r.st,2),surfaceTitle(r),
         fmt(r.z,3),fmt(r.ground,3),fmt(r.depth,3),fmt(r.ds,2),fmt(r.slope,1)];
+      if(showLow)values.splice(7,0,fmt(r.blockLow,3));
       at=x;
       for(const [n,[,w]] of cells.entries()){
-        const col=n===0||n===6?blue:n===7?green:7;
+        const col=n===0||n===6||showLow&&n===7?blue:n===(showLow?8:7)?green:7;
         label(L.table,values[n],at+w/2,y+cellH/2,2.04,col,1,w-1);
         at+=w;
       }
@@ -340,16 +376,20 @@ function buildSheet(s){
   tableNote('В / № — выезд и номер прибора. X — север, Y — восток. S — от начала линии.',0);
   tableNote('Z — отметка указанной поверхности. h = земля минус Z. Шаг и уклон от предыдущей точки.',1);
   tableNote('Земля — '+(join(rows.map(r=>r.gsrc))||'нет данных')+'.',2,green);
-  tableNote('Отметки профиля — '+join(rows.map(r=>r.zsrc))+'.',3,blue);
-  if(s.gaps)tableNote('Разрывов профиля — '+s.gaps+'. Отдельные элементы и разные поверхности не соединены.',4,30);
+  tableNote('Отметки профиля — '+join(rows.map(r=>r.zsrc))+'.'+(showLow?' Низ блока показан тонкой синей линией по введённым отметкам.':''),3,blue);
+  if(s.ducts.length)tableNote('Верх к. — верх канала. Стены, потолок, пол и оси труб см. на листе сечения.',4,30);
+  else if(s.nodes.length)tableNote('У — номер сооружения. Уклон через люк не вычисляют. Отметки вводов приведены отдельно.',4,30);
+  else if(s.gaps)tableNote('Разрывов профиля — '+s.gaps+'. Отдельные элементы и разные поверхности не соединены.',4,30);
   const free=Math.floor((H-50-endY-31)/5.2);
   const items=unique(rows.map(r=>r.mark));
   let itemIndex=5;
-  for(const q of items.slice(0,Math.max(0,free-1))){
+  for(const d of s.ducts)if(itemIndex<free+4)tableNote(d.name+'   '+(d.cfg.type||'Канал')+'   /   в свету '+fmt(d.w,3)+' × '+fmt(d.h,3)+' м   /   '+d.pipes.map(p=>p.mark+' Ø'+p.diam).join(', '),itemIndex++,blue);
+  for(const q of items.slice(0,Math.max(0,free+4-itemIndex))){
     const ids=rows.filter(r=>r.mark===q).map(r=>r.no);
     tableNote('Т. '+(ids.length>1&&ids.at(-1)-ids[0]+1===ids.length?ids[0]+'–'+ids.at(-1):trim(ids.join(', '),30))+'   /   '+q,itemIndex++);
   }
   if(itemIndex===5&&free>1)tableNote('Характеристики — '+(s.mark||'по полевым данным'),itemIndex++);
+  itemIndex=I.roomSummary(s,itemIndex,free+4,tableNote)||itemIndex;
   if(free>itemIndex-5+2){
     tableNote('Полевые коды',itemIndex++,blue);
     for(const code of unique(rows.map(r=>r.code))){
