@@ -962,3 +962,130 @@ test('По линиям. Профиль трубы сохраняется, в PD
   nodes.get('routeBack').onclick();
   assert.equal(JSON.stringify(S.res.m.pts),model);
 });
+
+test('Полный лист. Галочка по умолчанию снята, предпросмотр всех разделов, два формата архива и возврат к схемам',()=>{
+  const {I,nodes,S,root,window}=app();
+  nodes.get('routeDemo').onclick();
+  const old=JSON.stringify(S.routeD.e), click=id=>nodes.get(id).onclick();
+  assert.ok(!S.set.fullRouteSheets);assert.ok(!nodes.has('fs-profile'));
+  nodes.get('rtFull').onchange({target:{checked:true}});
+  assert.equal(S.routeId,1);
+  assert.match(root.html,/ИСПОЛНИТЕЛЬНЫЙ ЧЕРТЁЖ/);
+  const initial=S.view.join();
+  for(const name of ['fs-map','fs-profile','fs-table']){
+    click(name);assert.notEqual(S.view.join(),initial);click('zfit');assert.equal(S.view.join(),initial);
+  }
+  click('route-3');
+  assert.match(root.html,/Точка 1 от Л1 · т\. 3/);
+  assert.match(root.html,/ЛИСТ 3 \/ 5/);
+  const bytes=id=>{click(id);return window.saved.bytes;};
+  const pageCount=id=>Buffer.from(bytes(id)).toString('latin1').match(/\/Type \/Page\b/g).length;
+  assert.equal(pageCount('rtSinglePDF'),1);assert.equal(pageCount('rtPDF'),5);
+  const layerText=I.decode(bytes('rtSingleDXF'),true);
+  for(const item of ['ИЧ_Штамп','ИЧ_Ведомость','ИЧ_Земля','ИЧ_Продольный_профиль','ИЧ_Контроль_XYH','ИЧ_NO_Л3'])assert.ok(layerText.includes(item),item);
+  const list=id=>I.zipEntries(bytes(id)).map(x=>x.name);
+  assert.equal(list('rtDXF').length,5);
+  const set=list('rtZip');
+  assert.equal(set.filter(x=>x.endsWith('.pdf')).length,5);
+  assert.equal(set.filter(x=>x.endsWith('.dxf')).length,5);
+  assert.ok(set.includes('Ведомости.xlsx'));
+  assert.equal(list('rtExcel').filter(x=>x.includes('worksheets/sheet')).length,6);
+  assert.ok(I.precheck(S).issues.some(i=>i.rule==='Лист Л1'));
+  nodes.get('rtFull').onchange({target:{checked:false}});
+  click('routeAll');assert.equal(JSON.stringify(S.routeD.e),old);
+  assert.ok(!nodes.has('fs-map'));assert.equal(list('rtZip').length,7);
+});
+test('Полные листы всех видов сетей. По странице на линию, масштаб и истинные координаты, без случайных отметок земли',()=>{
+  const {I,api,S}=app();
+  let total=0;
+  for(const id of Object.keys(I.checkTypes)){
+    let code=id==='pipe'?'4028':id==='kk'?'4026':I.NETS.find(n=>n.id===id).pipe;
+    if(code.startsWith('net:'))code=I.FIELD_CODES.find(c=>c[3]===code)[0];
+    const raw=routeShape(code);
+    S.parsed=I.parsePoints(raw);api.compute();
+    const m=I.splitRoutes(S),pack=I.fullRoutes(S,m);
+    assert.equal(pack.sheets.length,2,id);
+    const pages=pack.sheets.map(I.buildRouteSheet);
+    assert.equal(Buffer.from(I.fullRoutePDF(pages)).toString('latin1').match(/\/Type \/Page\b/g).length,2);
+    for(const [i,page] of pages.entries()){
+      const {D,lay}=page,s=pack.sheets[i];
+      assert.ok(page.draft&&D.box.profile&&D.box.map&&D.box.table);
+      assert.ok(s.rows.every(r=>r.ground==null&&r.depth==null),id);
+      assert.equal(lay.mmPerUnit,1000/lay.scale);
+      const path=D.e.find(e=>e.t==='P'&&e.l===I.routeLayer(s.l)).p;
+      assert.deepEqual(structuredClone(path),Array.from(s.rows,({p})=>[p.x,p.y]));
+      assert.equal(s.rows[0].no,1);assert.equal(s.rows[0].st,0);
+      const text=I.decode(I.toDXF(D),true);
+      assert.ok(text.includes('ИЧ_Ведомость')&&text.includes('ПРОДОЛЬНЫЙ ПРОФИЛЬ'));
+      assert.ok(!/NaN|Infinity|undefined/.test(text),id);
+      total++;
+    }
+  }
+  assert.equal(total,Object.keys(I.checkTypes).length*2);
+});
+test('Полный лист. Ручная поправка одного узла действует на обе линии, сохраняется после перезапуска, КГС неизменна',async()=>{
+  const {api,I,S,nodes,document,window}=app();
+  api.addSurvey('a.are',routeShape('4041'));
+  const original=JSON.stringify(S.parsed.pts),el=(i,k)=>({dataset:{elev:String(i),col:k}});
+  const z=el(2,'z'),ground=el(2,'ground'),role=el(2,'role'),org={dataset:{stamp:'org'}};
+  document.querySelectorAll=sel=>sel==='[data-elev]'?[z,ground,role]:sel==='[data-stamp]'?[org]:[];
+  nodes.get('routesOpen').onclick();nodes.get('rtFull').onchange({target:{checked:true}});
+  const set=(el,value)=>{el.value=value;el.oninput();};
+  set(ground,'104,15');set(role,'axis');set(org,'Организация');set(z,'100.502');
+  nodes.get('rtSingleDXF').onclick();
+  assert.match(I.decode(window.saved.bytes,true),/100,502/);
+  nodes.get('fsApply').onclick();
+  const current=()=>I.fullRoutes(S,I.splitRoutes(S)).sheets;
+  for(const r of [current()[0].rows[1],current()[1].rows[0]]){
+    assert.equal(r.z,100.502);assert.equal(r.role,'axis');assert.equal(r.ground,104.15);
+    assert.ok(Math.abs(r.depth-3.648)<.00001);
+  }
+  assert.equal(JSON.stringify(S.parsed.pts),original);
+  const id=S.job.id;await api.saveJobNow();await api.closeJob();await api.openJob(id);
+  assert.equal(S.set.fullRouteSheets,true);assert.equal(current()[1].rows[0].z,100.502);
+  assert.equal(S.obj.org,'Организация');
+  nodes.get('route-1').onclick();
+  set(z,'1abc');assert.equal(current()[0].rows[1].z,null);
+  set(z,'');set(role,'');set(ground,'');assert.equal(current()[0].rows[1].z,S.parsed.pts[1].H);
+  nodes.get('routeBack').onclick();assert.ok(!nodes.has('rtFull'));
+});
+test('Полный лист. ГНБ из трубы использует поправки обычной модели и не меняет их при развороте',()=>{
+  const {api,I,S,nodes}=app();
+  api.addSurvey('pipe.are',acRaw(['4028','4028..','4028..']));
+  const cfg=S.res.m.cfg;
+  const options=S.proj.pipeOptions[S.res.keys[S.res.ci]];
+  options.diameter=200;options.edits={'1':{h:'98.75',ground:'101.22',role:'bottom'}};
+  api.compute();
+  const old=JSON.stringify(S.res.m.pts);
+  const m=I.splitRoutes(S),c=m.parts[0];I.chooseTrunk(S,c,c.to,c.from);
+  const pts=I.fullRoutes(S,I.splitRoutes(S)).sheets[0].rows;
+  assert.equal(pts[0].p.n,3);assert.equal(pts[1].z,98.95);
+  assert.equal(pts[1].srcH,100.1);assert.equal(pts[1].ground,101.22);
+  assert.equal(JSON.stringify(S.res.m.pts),old);
+  assert.equal(cfg.diameter,200);
+});
+test('Полный лист. ГНБ по локатору не переносит условную землю из приямков, пропуски и люки не соединяются с трубой',()=>{
+  const {api,I,S}=app();
+  const raw=acRaw(['4028','4028..','4028..','4028..']).map((p,i)=>({...p,H:100,num:['1','2-1.50','3-2.00','4'][i]}));
+  api.addSurvey('bore.are',raw);
+  const rows=()=>I.fullRoutes(S,I.splitRoutes(S)).sheets[0].rows;
+  assert.equal(rows()[0].ground,null);assert.equal(rows()[1].ground,100);
+  assert.equal(rows()[1].z,98.55);assert.equal(rows()[1].depth,100-98.55);
+  S.parsed=I.parsePoints(routeRaw([[0,0,'478'],[1,0,'478..'],[10,0,'476..'],[11,0,'478..'],[20,0,'478..']]));
+  const tk=rows();assert.equal(tk[2].role,'well');assert.equal(tk[2].slope,null);
+  assert.ok(!tk[2].link&&!tk[3].link&&tk[4].link);
+  S.parsed=I.parsePoints(acRaw(['4051_лоток','4051.._лоток','4051.._лоток']));
+  S.parsed.pts[1].H=null;
+  assert.equal(rows()[0].role,'invert');
+  assert.equal(rows()[1].z,null);assert.ok(!rows().slice(1).some(r=>r.link));
+});
+test('Полный лист. Длинная трасса с расширенной ведомостью остаётся одной страницей без обрезки',()=>{
+  const {I,S}=app();
+  S.parsed=I.parsePoints(acRaw(['4041',...Array(159).fill('4041..')]));
+  const data=I.fullRoutes(S,I.splitRoutes(S)),page=I.buildRouteSheet(data.sheets[0]);
+  assert.ok(page.lay.blocks>1);assert.equal(data.sheets[0].rows.length,160);
+  const d=page.D,box=d.box.all;
+  d.mark('check',0);
+  assert.ok(d.box.check.every((n,i)=>i<2?n>=box[i]:n<=box[i]));
+  assert.equal(Buffer.from(I.fullRoutePDF([page])).toString('latin1').match(/\/Type \/Page\b/g).length,1);
+});

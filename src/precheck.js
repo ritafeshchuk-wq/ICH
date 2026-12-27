@@ -231,6 +231,16 @@ function evaluate(S,pack,cache){
         all('manual','Линии','Проверьте выбор магистралей и направление. Точка 1 каждого ответвления совпадает с узлом родительской линии. Раздельная нумерация выбрана в проекте ИЧ.');
       }
       for(const msg of m.warn)all('warning','Разбивка',msg);
+      if(S.set.fullRouteSheets&&m.lines.length){
+        const sheets=I.fullRoutes(S,m).sheets;
+        for(const sheet of sheets){
+          const tag='Лист Л'+sheet.l.id;
+          for(const issue of sheet.issues)all('warning',tag,issue);
+          if(sheet.gaps)all('manual',tag,'Отдельных узлов или разрывов профиля — '+sheet.gaps+'. Сверьте типы отметок и вводы.');
+          const changed=sheet.rows.filter(r=>r.edit.z||r.edit.ground||r.edit.role);
+          if(changed.length)all('manual',tag,'Ручные правки листа в т. '+changed.map(r=>r.no).join(', ')+'. Проверьте соответствие КГС и протоколу.');
+        }
+      }
     }catch(e){all('error','Разбивка',e.message);}
   }
   if(current?.kind==='line'){

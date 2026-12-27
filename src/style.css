@@ -284,3 +284,22 @@ svg.draw .pipePlan polyline:first-child{stroke-width:2}
   .rtWork .rtLabel{font-size:13px}
   .rtWork .rtLegend{font-size:12px}
 }
+
+/* Переключатель полного листа, быстрый просмотр фрагментов и правки Z */
+.rtOption{display:flex;align-items:flex-start;gap:8px;margin:6px 0 11px;padding:10px 9px;border-radius:7px;border:1px solid #b6d2cc;background:#f3faf9;cursor:pointer;font-size:13px;font-weight:600;line-height:1.35;color:#184d4b}
+.rtOption input{flex:none;width:17px;height:17px;accent-color:#146663;margin:1px 0 0}
+.rtOption:has(input:checked){background:#dff3ef;border-color:#62978c}
+.rtOption small{display:block;color:#465e5b;font-weight:400;font-size:12px;margin-top:3px}
+.fsStatus{padding:9px 10px;margin:10px 0;font-size:12.5px;background:#edf8f2;color:#195a38;border-left:3px solid #338857}
+.fsStatus.warn{color:#684300;background:#fff7e6;border-color:#d5972c}
+.fsStatus div{margin-top:4px}
+.fsEdit input,.fsEdit select{width:72px;font:inherit;border:1px solid var(--line);border-radius:4px;padding:5px 3px;background:#fff}
+.fsEdit select{width:92px}
+.fsEdit input::placeholder{color:#637380}
+.fsEdit td,.fsEdit th{padding:4px 2px}
+.fsEdit{max-height:335px}
+.rtWork .fsPage g.fsGeo{opacity:.68}
+.rtWork svg.fsPage polyline,.rtWork svg.fsPage circle,.rtWork svg.fsPage polygon{stroke-width:inherit;vector-effect:none}
+.rtWork svg.fsPage text{stroke:none}
+.rtWork .fsPage .fsHalo text{stroke:white;stroke-width:.2em;paint-order:stroke}
+@media(max-width:720px){.rtOption{margin:0 0 7px;padding:7px 9px}.rtOption small{display:inline;margin-left:8px}.rtWork .tabs{gap:4px}.fsEdit input{font-size:16px;width:78px}}

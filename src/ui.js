@@ -3,7 +3,7 @@
 'use strict';
 const I = window.ICH, $ = s => document.querySelector(s), esc = I.esc, fnum = I.fnum, num = I.num;
 const KEY = 'ich.v1';
-const newSettings = () => ({ splitRoutes:false, mode:'fact', tol:10, profile:true, start:'auto', marks:true, dims:true, nums:true, join:10 });
+const newSettings = () => ({ splitRoutes:false,fullRouteSheets:false, mode:'fact', tol:10, profile:true, start:'auto', marks:true, dims:true, nums:true, join:10 });
 const newObj = () => ({ org:'', kind:'кабеля наружного освещения', object:'', ks:'', contract:'', cableL:'', author:'', device:'', z:true });
 const newTables = () => ({ object:'', wells:[], spans:[] });
 const S = {file:null,raw:null,parsed:null,res:null,err:null,tab:'plan',view:null,set:newSettings(),obj:newObj(),proj:newTables(),page:0,filter:'all'};
@@ -19,7 +19,7 @@ function resetSession() {
   clearTimeout(deb);
   S.set=newSettings(); S.proj=newTables(); S.obj=newObj(); S.spec={text:'',src:''};
   S.gnb={...I.GNB_DEFAULT}; S.page=0; S.filter='all'; S.link={on:false,a:null}; S.pickFor=null;
-  S.routeId=0; S.routePart=0; S.routeD=null; S.demoProj=false; S.demo=false; S.lineDemo=null; S.replaceId=null; S.view=null; S.tab='plan'; S.focus=null;
+  S.routeId=0; S.routePart=0; S.routeD=null; S.exampleSheetGeo=null; S.demoProj=false; S.demo=false; S.lineDemo=null; S.replaceId=null; S.view=null; S.tab='plan'; S.focus=null;
 }
 
 // ---------- проекты ИЧ: несколько съёмок в одном проекте, всё хранится в браузере ----------
@@ -1065,11 +1065,111 @@ function openRouteDemo(){
     [16,-9,'491..2'],[16,-14,'65..'],[54,-6,'491..4'],[58,-10,'65..'],
     [25,16,'491..7'],[22,19,'65..']
   ].map(([x,y,txt],i)=>({x:x+1000,y:y+500,H:149+i*.04,txt,num:String(i+1)}));
+  // Подоснова только для учебных полных листов. К рабочим съёмкам не переносится.
+  const base=[];
+  for(const y of [489,490,505,506])base.push(0,'LINE',8,'Борт',10,948,20,y,11,1120,21,y);
+  for(const p of S.raw)base.push(0,'POINT',8,'Рельеф',10,p.x,20,p.y,30,150.5+(p.x-1000)/200+(p.y-500)/100);
+  base.push(0,'TEXT',8,'Обозначения',10,1014,20,494,40,1.6,1,'Учебный проезд');
+  S.exampleSheetGeo=I.readGeo(demoDXF(base));
   S.parsed=I.parsePoints(S.raw);switchRoutes();
 }
+// Настройки полного листа отделены от исходной КГС и расчёта протокола ГНБ.
+function sheetControls(pack,sheet,page){
+  const stamp=sheet?.stamp||S.obj;
+  const fields=[['object','Объект'],['org','Организация'],['author','Составил'],['sheetDate','Дата'],['projNo','Шифр РД'],['ks','КС №'],['contract','Договор'],['device','Прибор']];
+  const input=(key,title)=>'<label class="fld">'+title+'<input id="fs-'+key+'" data-stamp="'+key+'" value="'+esc(S.obj[key]||'')+'" placeholder="'+esc(stamp[key]||'')+'"></label>';
+  const apply='<button class="btn small" id="fsRefresh">Обновить лист</button>';
+  const notes=page?.issues||[];
+  const notice=sheet?'<div class="fsStatus'+(notes.length?' warn':'')+'"><b>'+(notes.length?'Черновик':'По съёмке')+' · '+esc(page.lay.format)+' · план 1:'+page.lay.scale+'</b>'+
+    notes.map(w=>'<div>'+esc(w)+'</div>').join('')+(sheet.gaps?'<div>Разрывы профиля ('+sheet.gaps+') у отдельных элементов, пропусков или смены типа отметки.</div>':'')+'</div>':'';
+  const layers=pack.surface.layers;
+  const terrain=layers.length?'<label class="fld">Земля по подоснове · радиус 30 м<select id="fsLayer"><option value="">Автовыбор слоя</option>'+
+    layers.map(l=>'<option value="'+esc(l)+'"'+(S.set.sheetLayer===l?' selected':'')+'>'+esc(l)+'</option>').join('')+'</select></label>':'';
+  const stampPanel='<details class="rtSettings" id="fsStamp"><summary>Штамп всех листов</summary>'+
+    fields.slice(0,2).map(([k,t])=>input(k,t)).join('')+'<div class="rtEnds">'+fields.slice(2).map(([k,t])=>input(k,t)).join('')+'</div>'+
+    '<p class="fine">Общие реквизиты объекта используются и в обычном режиме.</p>'+apply+'</details>';
+  if(!sheet)return stampPanel+'<p class="fine">Выберите линию, чтобы проверить полный лист и поправить отметки.</p>';
+  const rowField=(r,k,ph)=>'<input data-elev="'+r.no+'" data-col="'+k+'" inputmode="decimal" aria-label="'+
+    (k==='z'?'Z профиля':'Земля')+' т. '+r.no+'" value="'+esc(r.edit[k])+'" placeholder="'+fmtValue(ph)+'">';
+  function fmtValue(v){return v==null?'—':fnum(v,3);}
+  const rows=sheet.rows.map(r=>'<tr><td>'+r.no+'</td><td>'+fnum(r.srcH,3)+'</td><td><select aria-label="Тип Z т. '+r.no+'" data-elev="'+r.no+'" data-col="role">'+
+    '<option value="">'+esc(I.sheetRoles[r.autoRole])+' · авто</option>'+
+    Object.entries(I.sheetRoles).map(([k,v])=>'<option value="'+k+'"'+(r.edit.role===k?' selected':'')+'>'+v+'</option>').join('')+'</select></td>'+
+    '<td>'+rowField(r,'z',r.autoZ)+'</td><td>'+rowField(r,'ground',r.autoGround)+'</td></tr>').join('');
+  return notice+stampPanel+'<details class="rtSettings" id="fsHeights"><summary>Отметки профиля и земли · Л'+sheet.l.id+'</summary>'+
+    terrain+'<p class="fine">H — исходная съёмка. Z — отметка выбранной поверхности для листов. При смене типа укажите соответствующую Z. Пустое поле возвращает расчёт. Стыки общие для всех линий. Правки на листе не меняют протокол ГНБ.</p>'+
+    '<div class="rtTable fsEdit"><table class="sum"><thead><tr><th>№</th><th>H</th><th>Тип Z</th><th>Z</th><th>Земля</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+    '<div class="row"><button id="fsApply" class="btn small primary">Обновить профиль</button></div></details>';
+}
+
+function bindSheets(pack,sheet,page,show,out,base){
+  const refresh=()=>{
+    const stamp=$('#fsStamp')?.open, heights=$('#fsHeights')?.open;
+    const table=$('.fsEdit')?.scrollTop||0,card=$('.rtWork .card')?.scrollTop||0;
+    show(sheet?.l.id||0);
+    if($('#fsStamp'))$('#fsStamp').open=stamp;
+    if($('#fsHeights'))$('#fsHeights').open=heights;
+    if($('.fsEdit'))$('.fsEdit').scrollTop=table;
+    if($('.rtWork .card'))$('.rtWork .card').scrollTop=card;
+  };
+  let dirty=false;
+  const update=()=>{dirty=true;save();if($('#fsPending'))$('#fsPending').hidden=false;};
+  document.querySelectorAll('[data-stamp]').forEach(el=>el.oninput=()=>{S.obj[el.dataset.stamp]=el.value;update();});
+  document.querySelectorAll('[data-elev]').forEach(el=>el.oninput=()=>{
+    const r=sheet.rows[+el.dataset.elev-1],d=S.proj.sheetPoints||={};
+    const edit=d[r.key]||={};
+    if(el.value.trim())edit[el.dataset.col]=el.value;
+    else delete edit[el.dataset.col];
+    if(!Object.keys(edit).length)delete d[r.key];
+    update();
+  });
+  if($('#fsLayer'))$('#fsLayer').onchange=e=>{S.set.sheetLayer=e.target.value;update();refresh();};
+  $('#fsRefresh').onclick=refresh;
+  if($('#fsApply'))$('#fsApply').onclick=refresh;
+  if(page)for(const id of ['map','profile','table'])$('#fs-'+id).onclick=()=>fitView(id);
+  // При выгрузке пересчитываем введённые значения даже до перерисовки экрана.
+  function compile(only,fn){
+    const data=dirty?I.fullRoutes(S,pack.model):pack;
+    const selected=only?[data.sheets[sheet.l.id-1]]:data.sheets;
+    const pages=selected.map(s=>!dirty&&s===sheet?page:I.buildRouteSheet(s));
+    const drafts=pages.filter(p=>p.draft).length;
+    if(drafts)toast('Листов с пометкой «Черновик» — '+drafts+'. Проверьте замечания.');
+    return fn(data,selected,pages,drafts);
+  }
+  const book=d=>I.fullRouteBook(d,base);
+  const pdf=pages=>I.fullRoutePDF(pages);
+  const single='Л'+(sheet?.l.id||1);
+  const archive=all=>compile(false,(data,sheets,pages)=>{
+    const files=all?[['Ведомости.xlsx',book(data)]]:[];
+    for(const [i,p] of pages.entries()){
+      const layer=I.routeLayer(sheets[i].l)+(p.draft?'_Черновик':'');
+      files.push([layer+'.dxf',I.toDXF(p.D)]);
+      if(all)files.push([layer+'.pdf',pdf([p])]);
+    }
+    return I.zip(files);
+  });
+  out('#rtExcel',()=>compile(false,d=>book(d)),'ведомости ИЧ.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  out('#rtPDF',()=>compile(false,(_d,_s,p)=>pdf(p)),'листы ИЧ.pdf','application/pdf');
+  out('#rtDXF',()=>archive(false),'DXF по линиям.zip','application/zip');
+  out('#rtZip',()=>archive(true),'комплект по линиям.zip','application/zip');
+  if(sheet){
+    out('#rtSingleDXF',()=>compile(true,(_d,_s,p)=>I.toDXF(p[0].D)),single+' — ИЧ.dxf','application/dxf');
+    out('#rtSinglePDF',()=>compile(true,(_d,_s,p)=>pdf(p)),single+' — ИЧ.pdf','application/pdf');
+  }
+}
+
+
 function renderRoutes(){
-  let m;
-  try {m=I.splitRoutes(S);}
+  const full=S.set.fullRouteSheets===true;
+  let m,pack,page,sheet;
+  try {
+    m=I.splitRoutes(S);
+    if(full&&m.lines.length){
+      pack=I.fullRoutes(S,m);
+      sheet=pack.sheets[S.routeId-1];
+      if(sheet)page=I.buildRouteSheet(sheet);
+    }
+  }
   catch(e){
     $('#app').innerHTML=topBar()+'<div class="pad"><p class="issue">'+esc(e.message)+'</p><button class="btn" id="routeBack">Обычный режим</button></div>';
     bindTop();$('#routeBack').onclick=switchRoutes;return;
@@ -1077,7 +1177,7 @@ function renderRoutes(){
   const lines=m.lines, selected=lines[S.routeId-1], shown=selected?[selected]:lines;
   const c=m.parts[selected?.component??S.routePart]||m.parts[0];
   const points=shown.flatMap(l=>l.rows.map(r=>r.p));
-  const drawing=I.routeDrawing(shown,geoDwg(points));
+  const drawing=page?.D||I.routeDrawing(shown,geoDwg(points));
   S.routeD=drawing;
   const ref=I.routeLink;
   const name=l=>esc(I.routeTitle(l));
@@ -1086,12 +1186,14 @@ function renderRoutes(){
   const list=lines.map(l=>'<button id="route-'+l.id+'" class="net rtLine '+(l.to?'close':!l.from?'trunk':l.role==='К опоре'?'pole':'branch')+
     (l===selected?' on':'')+'" aria-pressed="'+(l===selected)+'"><b>'+name(l)+'</b>'+
     '<span>'+esc(l.network)+'</span><span>'+(l.from?note(l)+' · ':'')+l.rows.length+' т. · '+fnum(l.length)+' м</span></button>').join('');
-  const side='<h2>Разбивка трассы</h2><p class="fine">Магистралей '+m.parts.length+' · линий '+lines.length+' · '+fnum(m.length)+' м</p>'+
+  const mode='<label class="rtOption"><input type="checkbox" id="rtFull"'+(full?' checked':'')+'><span>Полный лист ИЧ для каждой линии<small>'+(full?'План, профиль и ведомость':'Сейчас только схемы и каталог')+'</small></span></label>';
+  const side='<h2>Разбивка трассы</h2>'+mode+'<p class="fine">Магистралей '+m.parts.length+' · линий '+lines.length+' · '+fnum(m.length)+' м</p>'+
     (lines.length?'<div class="nets rtList"><button id="routeAll" class="net'+(!selected?' on':'')+'"><b>Все линии</b><span>Общий план · '+m.edgeCount+' отр.</span></button>'+list+'</div>':'')+
     '<div class="row"><button id="routeBack" class="btn small">Обычный режим</button></div>'+
     (S.job?'<details class="rtJob"><summary>Выезды и коды</summary>'+jobBlock()+'</details>':jobBlock());
-  const desk=lines.length?'<div class="tabs"><span class="rtLabel">'+(selected?name(selected):'Все линии')+'</span>'+zoomBar()+'</div>'+
-    '<div class="desk-scroll" id="vp"><svg id="svg" class="draw" xmlns="http://www.w3.org/2000/svg"><g fill="none">'+I.toSVG(drawing)+'</g></svg></div>'+
+  const sheetTabs=page?'<button class="btn small" id="fs-map">План</button><button class="btn small" id="fs-profile">Профиль</button><button class="btn small" id="fs-table">Ведомость</button>':'';
+  const desk=lines.length?'<div class="tabs"><span class="rtLabel">'+(page?'Лист '+selected.id+' / '+lines.length:selected?name(selected):'Все линии')+'</span>'+sheetTabs+zoomBar()+'</div>'+
+    '<div class="desk-scroll" id="vp"><svg id="svg" class="draw'+(page?' fsPage':'')+'" xmlns="http://www.w3.org/2000/svg"><g fill="none">'+(page?I.routeSheetSVG(drawing):I.toSVG(drawing))+'</g></svg></div>'+
     '<div class="rtLegend">'+(selected?'Точка 1 · '+(selected.from?note(selected):'начало магистрали'):'Л2.1 — линия 2, точка 1. Выберите линию на плане или в списке.')+'</div>'+
     '<p class="desk-hint">'+viewHint+'</p>':
     '<div class="rtEmpty"><h2>Нет связанных точек</h2><p>Для линии нужны хотя бы две точки одной сети со связью. В поле кода «..» означает предыдущую точку, «..3» — точку № 3 в том же выезде.</p><p>Проверьте «Коды и связи» или выберите вид сети в «Авточекере».</p></div>';
@@ -1108,7 +1210,12 @@ function renderRoutes(){
     (S.geo&&!drawing.geoN&&lines.length?'<p class="issue">Подоснова вне окна плана. Проверьте координаты.</p>':'')+
     (m.warn.length?'<details class="rtWarn" '+(m.warn.length<4||!lines.length?'open':'')+'><summary>Проверить ('+m.warn.length+')</summary>'+
     m.warn.map(w=>'<p class="issue">'+esc(w)+'</p>').join('')+'</details>':'');
-  const exports=lines.length?'<div class="rtExports">'+
+  const outputs=full&&pack?'<div class="rtExports">'+
+    '<button class="btn primary" id="rtPDF">PDF · все листы</button><button class="btn" id="rtExcel">Excel · ведомости</button>'+
+    '<button class="btn" id="rtDXF">DXF · все листы ZIP</button><button class="btn" id="rtZip">ZIP · весь комплект</button>'+
+    (selected?'<button class="btn" id="rtSingleDXF">DXF · Л'+selected.id+'</button><button class="btn" id="rtSinglePDF">PDF · Л'+selected.id+'</button>':'')+'</div>'+
+    '<p class="fine">Для каждой линии свой лист. В комплекте отдельные PDF и DXF, общая книга Excel. Подоснова включается при наличии.</p>'+
+    '<p class="issue" id="fsPending" hidden>Обновите просмотр. Выгрузка учтёт введённые правки.</p>':lines.length?'<div class="rtExports">'+
     '<button class="btn primary" id="rtExcel">Excel · все линии</button><button class="btn" id="rtPDF">PDF · все листы</button>'+
     '<button class="btn" id="rtDXF">Общий DXF</button><button class="btn" id="rtZip">ZIP · по линиям</button>'+
     (selected?'<button class="btn" id="rtSingleDXF">DXF · Л'+selected.id+'</button><button class="btn" id="rtSinglePDF">PDF · Л'+selected.id+'</button>':'')+'</div>'+
@@ -1118,7 +1225,7 @@ function renderRoutes(){
     selected.rows.map(({no,p,st})=>'<tr><td>'+no+'</td><td>'+esc(p.sources.map(I.routeSource).join(', '))+'</td><td>'+fnum(p.y,3)+'</td><td>'+fnum(p.x,3)+'</td><td>'+fnum(p.H,3)+'</td><td>'+fnum(st,3)+'</td></tr>').join('')+
     '</tbody></table></div><p class="fine">H по съёмке. S от точки 1 в плане. В «Авточекере» используйте номер прибора.</p>':'';
   $('#app').innerHTML=topBar()+'<div class="work rtWork"><aside class="side">'+side+'</aside><main class="desk">'+desk+
-    '</main><aside class="card">'+summary+settings+exports+warnings+catalog+'</aside></div>';
+    '</main><aside class="card">'+summary+settings+outputs+(pack?sheetControls(pack,sheet,page):'')+warnings+catalog+'</aside></div>';
   bindTop();$('#routeBack').onclick=switchRoutes;
   function show(id,keep=false){
     const y=$('.rtWork .side')?.scrollTop||0, x=$('.rtList')?.scrollLeft||0;
@@ -1127,6 +1234,10 @@ function renderRoutes(){
     if($('.rtList'))$('.rtList').scrollLeft=x;
     if(keep&&$('.rtSettings'))$('.rtSettings').open=true;
   }
+  $('#rtFull').onchange=e=>{
+    S.set.fullRouteSheets=e.target.checked;save();
+    show(selected?.id||(S.set.fullRouteSheets&&lines.length?1:0));
+  };
   if(!lines.length)return;
   $('#routeAll').onclick=()=>show(0);
   for(const l of lines)$('#route-'+l.id).onclick=()=>show(l.id);
@@ -1149,6 +1260,8 @@ function renderRoutes(){
   const out=(key,fn,ext,mime)=>{$(key).onclick=()=>{
     try{download(fn(),base+' — '+ext,mime);}catch(e){toast(e.message||String(e));}
   };};
+  if(pack)bindSheets(pack,sheet,page,show,out,base);
+  else {
   out('#rtExcel',book,'линии.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   out('#rtPDF',pdf,'схемы.pdf','application/pdf');
   out('#rtDXF',()=>dxf(lines),'линии.dxf','application/dxf');
@@ -1156,6 +1269,7 @@ function renderRoutes(){
   if(selected){
     out('#rtSingleDXF',()=>dxf(shown),'Л'+selected.id+'.dxf','application/dxf');
     out('#rtSinglePDF',()=>I.routePdf(shown,base),'Л'+selected.id+'.pdf','application/pdf');
+  }
   }
   bindView(selected?null:e=>{
     const r=$('#svg').getBoundingClientRect(),[x,y,w,h]=S.view, k=Math.max(w/r.width,h/r.height);
@@ -1312,8 +1426,9 @@ function zoomBar(extra = '') {
     + '<button class="btn small" id="zfit" title="Показать целиком (0)">Целиком</button></div>';
 }
 function fitView(name) {
-  const b = S.routeD ? S.routeD.box.plan : S.res && (S.res.D.box[name] || S.res.D.box.all); if (!b) return;
-  const pad = Math.max(b[2] - b[0], b[3] - b[1]) * (S.routeD ? 0.075 : 0.04) + (S.routeD ? 0.45 : 2);
+  const b = S.routeD ? (S.routeD.box[name]||S.routeD.box.plan) : S.res && (S.res.D.box[name] || S.res.D.box.all); if (!b) return;
+  const full=S.routeD&&S.set.fullRouteSheets&&S.routeId;
+  const pad = Math.max(b[2]-b[0],b[3]-b[1])*(full ? .012 : S.routeD ? .075 : .04)+(full ? 0 : S.routeD ? .45 : 2);
   S.view = [b[0] - pad, -b[3] - pad, b[2] - b[0] + 2 * pad, b[3] - b[1] + 2 * pad]; applyView();
 }
 function applyView() { const s = $('#svg'); if (s && S.view) s.setAttribute('viewBox', S.view.map(v => v.toFixed(3)).join(' ')); }
@@ -1332,7 +1447,7 @@ function zoomAt(f, from, to = from) {
 }
 function bindView(onTap) {
   const s = $('#svg'); if (!s) return;
-  if (!S.view) fitView(S.tab); else applyView();
+  if (!S.view) fitView(S.routeD?'plan':S.tab); else applyView();
   let tap = null;
   s.addEventListener('wheel', e => {
     if (!e.deltaY) return;
@@ -1379,7 +1494,7 @@ function bindView(onTap) {
   }
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) s.addEventListener(type, finish);
   $('#zin').onclick = () => zoomAt(1.5); $('#zout').onclick = () => zoomAt(1 / 1.5);
-  $('#zfit').onclick = () => {if(S.focus){S.focus=null;S.view=null;render();}else fitView(S.tab);};
+  $('#zfit').onclick = () => {if(S.focus){S.focus=null;S.view=null;render();}else fitView(S.routeD?'plan':S.tab);};
 }
 
 // ---------- события ----------
@@ -1493,6 +1608,7 @@ function showHelp() {
   v.innerHTML = '<div class="modal wide"><div class="modal-head"><h2>Справка</h2><button class="btn small" id="hx">Закрыть</button></div><div class="modal-body help">'
     + '<h3>Что делает программа</h3><p>Строит ИЧ по фактической съёмке. <a href="https://github.com/ritafeshchuk-wq/ICH/blob/main/docs/examples.md" target="_blank" rel="noopener noreferrer">Образцы чертежей по видам сетей ↗</a>. Сверяет съёмку с проектом и показывает, что расходится. Всё считается в браузере, файлы никуда не уходят.</p>'
     + '<h3>Магистрали и ответвления</h3><p>Откройте съёмку и нажмите «По линиям». В каждой связной части сети появятся магистраль и ветви. На общей схеме Л2.1 означает точку 1 линии 2. Нажмите на линию, чтобы открыть её план и каталог с номерами от 1. Ветвь начинается в точке присоединения. Для смены направления или концов выберите «Выбрать магистраль». Сверьте замыкания и автоматически найденные вводы по проекту.</p><p>Excel содержит отдельный лист каждой линии, PDF — схемы и каталоги. В общем DXF каждая линия идёт своей полилинией на своём слое. ZIP содержит отдельные DXF. Переключатель «Обычный режим» возвращает стандартную нумерацию и специализированные чертежи. Выбор сохраняется в проекте.</p>'
+    + '<h3>Полный лист ИЧ для каждой линии</h3><p>В режиме «По линиям» включите одноимённую галочку. Выберите линию слева и проверьте план, профиль и ведомость. В разделе «Штамп всех листов» внесите реквизиты. В «Отметках профиля и земли» можно уточнить высоты. Z относится к указанной поверхности, h равно разности земли и Z. Стыковые точки общие. Снятие галочки возвращает схемы. Исправления хранятся в проекте отдельно от КГС и протокола бурения.</p><p>Сверьте разрывы, устройство сети и масштаб листа. Если данных не хватает, лист помечается как черновик. В ZIP у каждой линии свои PDF и DXF. Сводные ведомости включены в Excel.</p>'
     + '<h3>Авточекер ИЧ</h3><p>Откройте съёмку и нажмите «Авточекер». Сначала видны замечания по всем включённым выездам. Нажмите название участка у замечания, чтобы открыть его параметры. Проверьте вид сети, способ прокладки и характеристики. Для самотёка укажите направление стока. Кнопка «Отчёт Excel» выгружает все замечания, независимо от фильтра.</p><p>Для сверки по номерам вставьте каталоги ИЧ и РД в разделе «Сверить координаты и высоты». В каждой строке нужны исходный номер точки, X (север), Y (восток), H на той же поверхности. Раздел «Комплект и ZIP» проверяет список файлов архива. Подписи и содержание документов проверьте отдельно. Результат предварительный. Авточекер не отправляет документы на портал.</p>'
     + '<h3>Сверка НО и ЭС</h3><p>Откройте съёмку, геоподоснову и через «РД (проект)» DXF в тех же координатах, в метрах. Проверьте слои осей и опор. Вкладка «Контроль» показывает отклонения съёмки от проекта и ИЧ от исходных выездов. В плане считается расстояние, по высоте — абсолютная разность для проверки и знаковая для отчёта. Рабочие допуски 60 и 10 см применяются отдельно по каждой величине. Нулевую Z плоского проекта не считаем высотной отметкой. Проверьте, что сравниваете одноимённые поверхности. Вкладка не заменяет проверку МГГТ.</p><p>Без пары — часть проекта ещё не снята или требуется уточнить привязку. Для нового этапа добавляйте съёмку в тот же объект. Старые номера пикетов сохраняются, при смене направления выполняется перенумерация. Рабочий ZIP содержит DXF каждого листа, каталог с высотами и CSV сверки.</p><h3>Сдача МГГТ</h3><p>Кнопка «Сдача МГГТ · PDF и ZIP» проверяет все листы и создаёт векторный PDF с каталогом и ведомостью. Перед сборкой архива укажите дату подачи, границы участка и документы. ЭП проверяйте отдельно. Отправки на портал нет.</p>'
     + '<h3>Коды и сокращения</h3><p>Откройте «Коды», чтобы проверить, как программа прочитает TXT, или добавить свои варианты. В «Кодах и связях» под списком съёмок можно выбрать сеть и способ соединения отдельно для каждого файла. Если связей нет, в режиме «Авто» программа предлагает соединить допкоды с последовательными номерами. Проверьте длину и разрывы. Для работы только с указанными связями выберите «Только связи ..».</p>'
@@ -1517,7 +1633,7 @@ document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.bod
 document.addEventListener('drop', async e => { e.preventDefault(); document.body.classList.remove('drag'); if($('#submission') || $('#codesDialog')?.open)return; S.pickFor=null;for(const f of [...e.dataTransfer.files]) await openFile(f); });
 document.addEventListener('keydown', e => {
   if ($('#submission') || $('#authorInfo')?.open || $('#codesDialog')?.open || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || !$('#svg')) return;
-  if (e.key === '+' || e.key === '=') zoomAt(1.5); else if (e.key === '-') zoomAt(1 / 1.5); else if (e.key === '0') fitView(S.tab);
+  if (e.key === '+' || e.key === '=') zoomAt(1.5); else if (e.key === '-') zoomAt(1 / 1.5); else if (e.key === '0') fitView(S.routeD?'plan':S.tab);
 });
 render();
 refreshJobs().then(() => { let id = null; try { id = localStorage.getItem('ich.job'); } catch (e) { /* без хранилища */ } if (id && S.jobs.some(j => j.id === id)) openJob(id); else render(); });

@@ -1174,7 +1174,7 @@ function cp1251(str) {
   const out = new Uint8Array(str.length * 2); let k = 0;
   for (const ch of str) { const c = ch.codePointAt(0); let b;
     if (c < 0x80) b = c; else if (c >= 0x410 && c <= 0x44F) b = c - 0x410 + 0xC0; else if (c === 0x401) b = 0xA8; else if (c === 0x451) b = 0xB8; else if (c === 0x2116) b = 0xB9;
-    else if (c === 0xB0) b = 0xB0; else if (c === 0xD7) b = 0x78; else if (c === 0x2014) b = 0x97; else if (c === 0x2013) b = 0x96; else if (c === 0x2212) b = 0x2D; else if (c === 0xAB) b = 0xAB; else if (c === 0xBB) b = 0xBB; else if (c === 0xA9) b = 0xA9; else b = 0x3F;
+    else if (c === 0x2030) b = 0x89; else if (c === 0xB7) b = 0xB7; else if (c === 0x2026) b = 0x85; else if (c === 0xB0) b = 0xB0; else if (c === 0xD7) b = 0x78; else if (c === 0x2014) b = 0x97; else if (c === 0x2013) b = 0x96; else if (c === 0x2212) b = 0x2D; else if (c === 0xAB) b = 0xAB; else if (c === 0xBB) b = 0xBB; else if (c === 0xA9) b = 0xA9; else b = 0x3F;
     out[k++] = b; }
   return out.subarray(0, k);
 }
@@ -1194,7 +1194,7 @@ function toDXF(D) {
   // Отдельные точки контроля сохраняют действительные X/Y/H. Слой не выводится на печать.
   for (const p of D.auditPoints || []) if (p.H != null) {
     head('POINT', { l:'ИЧ_Контроль_XYH' }); w(100,'AcDbPoint');
-    w(10,n3(p.x)); w(20,n3(p.y)); w(30,n3(rnd(p.H,2)));
+    w(10,n3(p.x)); w(20,n3(p.y)); w(30,n3(rnd(p.H,D.auditDigits??2)));
   }
   const LY = [], lw = (c, v) => LY.push(String(c).padStart(3, ' '), String(v));
   layers.forEach((col, nm) => { lw(0, 'LAYER'); lw(5, hex()); lw(330, T.layerOwner); lw(100, 'AcDbSymbolTableRecord'); lw(100, 'AcDbLayerTableRecord'); lw(2, nm); lw(70, 0); lw(62, col); lw(6, 'Continuous'); if (nm === 'ИЧ_Контроль_XYH') lw(290, 0); lw(370, -3); lw(390, '13'); });
@@ -1309,7 +1309,7 @@ const DEMO_PROJECT = { object: 'Пример (условные данные)', w
   spans: [{ n: 1, d: 110, len: 39.50 }, { n: 1, d: 110, len: 39.40, casing: { D: 325, L: 23.0 } }, { n: 1, d: 110, len: 37.30 }] };
 
 // сведения об авторе: подпись и отпечаток — как в «Абрисе» и других программах автора; удалять и изменять нельзя
-const APP = { name: 'ИЧ', version: '1.5.0', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
+const APP = { name: 'ИЧ', version: '1.6.0', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
 APP.notice = '© ' + APP.author + ', ' + APP.year + '. Все права защищены. Отпечаток автора ' + APP.authorMark;
 window.ICH = { APP, rnd, zip, xe, unit, cp1251, drawNotes, catalogXlsx, NETS, detectNets, surveyLinks, cableGroups, directPipePoints, compOf, FIELD_CODES, codeModes, linkModes, codeTypes, fieldKey, fixedCode, langIndex, networkGraph, buildLine, drawLine, drawLineTable, decode, readDXF, readARE, parsePoints, build, compare, Dwg, drawPlan, drawProfile, drawWells, toDXF, toSVG, fnum, num, esc, demo, DEMO_PROJECT };
 })();

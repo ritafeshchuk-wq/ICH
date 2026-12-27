@@ -368,5 +368,5 @@ function routePdf(lines,name){
   }
   return I.pdfNO(pages);
 }
-Object.assign(I,{splitRoutes,chooseTrunk,routeBook,routePdf,routeDrawing,routeTitle:title,routeLink:linkLabel,routeSource:sourceLabel,routeLayer:layer});
+Object.assign(I,{routeKey:keyFor,routeAnnotate:annotate,splitRoutes,chooseTrunk,routeBook,routePdf,routeDrawing,routeTitle:title,routeLink:linkLabel,routeSource:sourceLabel,routeLayer:layer});
 })();

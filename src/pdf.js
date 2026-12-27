@@ -25,8 +25,8 @@ function pdfNO(pages) {
   object(2,'/Type /Pages /Count '+pages.length+' /Kids ['+pages.map((_,i)=>(9+2*i)+' 0 R').join(' ')+']');
   const colors={1:'0.71 0.1 0.07',3:'0.06 0.39 0.22',5:'0.08 0.18 0.52',6:'0.59 0.05 0.43',8:'0.5 0.53 0.56',30:'0.66 0.29 0'};
   pages.forEach(({lay,D},i)=>{
-    const {W,H,X0,Y0}=lay,L=I.NO_LAYERS;
-    const x=v=>num((v-X0)*2),y=v=>num((v-Y0)*2);
+    const {W,H,X0,Y0,mmPerUnit:k=2}=lay,L=I.NO_LAYERS;
+    const x=v=>num((v-X0)*k),y=v=>num((v-Y0)*k);
     const cmds=['q '+num(mm)+' 0 0 '+num(mm)+' 0 0 cm 1 J 1 j'];
     for(const e of D.e){
       if(e.l==='Defpoints'||(!e.geo && e.l==='Текст и таблицы'))continue;
@@ -42,16 +42,16 @@ function pdfNO(pages) {
           width+=w;used.set(id,[u,w]);code+=hex(id);
         }
         // Разметка штампа рассчитана на узкий шрифт шириной до 0,7 высоты на знак.
-        const h=e.h*2, size=h*1.37, scale=Math.min(1,0.70*h*s.length*1000/(width*size));
+        const h=e.h*k, size=h*1.37, scale=Math.min(1,0.70*h*s.length*1000/(width*size));
         const dx=-width*scale*size*(e.al||0)/2000,dy=e.v===3?-h:e.v===0||e.v===1?0:-h/2;
         const rad=(e.ang||0)*Math.PI/180, a=Math.cos(rad), b=Math.sin(rad);
-        const matrix=[a,b,-b,a,(e.x-X0)*2+a*dx-b*dy,(e.y-Y0)*2+b*dx+a*dy].map(num).join(' ');
-        const label=!e.geo&&[L.pk,L.pname,L.len,L.comp,L.otm].includes(e.l);
+        const matrix=[a,b,-b,a,(e.x-X0)*k+a*dx-b*dy,(e.y-Y0)*k+b*dx+a*dy].map(num).join(' ');
+        const label=e.halo||!e.geo&&[L.pk,L.pname,L.len,L.comp,L.otm].includes(e.l);
         cmds.push('q '+col+' rg BT /F1 '+num(size)+' Tf '+num(scale*100)+' Tz '+matrix+' Tm '+
           (label?'1 1 1 RG 0.075 w 2 Tr ':'')+'<'+code+'> Tj ET Q');
         continue;
       }
-      const weight=e.geo?0.13:e.l===L.cab||e.l===L.pole?0.35:e.l===L.sheet?0.23:0.18;
+      const weight=e.weight??(e.geo?0.13:e.l===L.cab||e.l===L.pole?0.35:e.l===L.sheet?0.23:0.18);
       const pen=col+' RG '+weight+' w ';
       if(e.t==='C'){
         const r=e.r, d=r*0.55228475, X=e.x,Y=e.y;
