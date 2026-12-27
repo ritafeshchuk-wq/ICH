@@ -69,7 +69,7 @@ function openPrecheck(S,{save,download,base,close}){
     '<label class="fld">Открыть архив ИЧ<input id="acZip" type="file" accept=".zip,application/zip"></label><p class="acHint" id="acPack"></p></details>'+
     '<details><summary>Основания и пределы проверки</summary><p class="acHint">'+limits+' Это рабочие допуски программы. Для подземных сетей СП 126 допускает 50 см в плане, 3 см по высоте самотёка и 10 см для остальных прокладок. Для иных сооружений сверяйте специальные допуски по РД.</p>'+
     I.checkSources.map(([t,url])=>'<a target="_blank" rel="noopener noreferrer" href="'+url+'">'+esc(t)+'</a>').join('')+
-    '<p class="acHint">Группы 01–19 служат для выбора проверок в ИЧ. Для некоторых сетей доступны только проверка съёмки и ручное заполнение параметров.</p></details></aside>'+
+    '<p class="acHint">Группы 01–19 служат для выбора проверок в ИЧ. Кнопка «По линиям» открывает схемы с местной нумерацией. Для сверки берите исходные номера из прибора (столбцы B–E каталога по линиям) по одному выезду и участку.</p></details></aside>'+
     '<main><div class="acResults"><h3 id="acStatus"></h3><div id="acFilters"></div><label class="chk"><input type="checkbox" id="acLocal">Выбранный участок и общие замечания</label></div>'+
     '<div id="acList" aria-live="polite"></div></main></div>'+
     '<footer><p>'+disclaimer+'</p><div class="row"><button id="acRun" class="btn">Перепроверить</button><button id="acExcel" class="btn auditLaunch">Отчёт Excel</button></div></footer>';

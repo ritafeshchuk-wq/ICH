@@ -839,3 +839,126 @@ test('Окно авточекера. Работа без построения, �
   assert.equal(I.precheck(S).counts.error,1);
   assert.ok(!JSON.stringify(S.proj).includes('x.dxf'));
 });
+
+const routeRaw=rows=>rows.map(([x,y,txt],i)=>({x,y,txt,H:100-i*.02,num:String(i+1)}));
+const routeShape=code=>routeRaw([[0,0,code],[10,0,code+'..'],[40,0,code+'..'],[10,5,code+'..2']]);
+test('По линиям. Все типы справочника, независимые номера, точная привязка узла, неизменные исходники',()=>{
+  const {I}=app();
+  for(const [id] of Object.entries(I.checkTypes)){
+    let code=id==='pipe'?'4028':id==='kk'?'4026':I.NETS.find(n=>n.id===id).pipe;
+    if(code.startsWith('net:'))code=I.FIELD_CODES.find(c=>c[3]===code)[0];
+    const parsed=I.parsePoints(routeShape(code)),before=JSON.stringify(parsed);
+    const m=I.splitRoutes({parsed,set:{},proj:{}});
+    assert.equal(m.lines.length,2,id);
+    assert.ok(m.lines.every(l=>l.net===id),id);
+    const [main,spur]=m.lines;
+    assert.equal(main.rows.map(r=>r.p.n).join(), '1,2,3',id);
+    assert.equal(spur.rows.map(r=>r.p.n).join(),'2,4',id);
+    assert.equal(spur.rows.map(r=>r.no).join(),'1,2',id);
+    assert.equal(spur.rows[0].p,main.rows[spur.from.no-1].p);
+    assert.equal(spur.rows[0].st,0);
+    assert.equal(m.length,45);assert.equal(m.edgeCount,3);
+    assert.equal(JSON.stringify(parsed),before);
+  }
+});
+test('По линиям. Ветка от ветки, опоры, переход с плана к каталогу, экспорт отдельными слоями и файлами',()=>{
+  const {S,I,nodes,root,window}=app();
+  nodes.get('routeDemo').onclick();
+  const m=I.splitRoutes(S);
+  assert.equal(m.parts.length,1);assert.equal(m.lines.length,5);
+  assert.equal(m.lines[0].rows.map(r=>r.p.n).join(),'1,2,3,4,5,6');
+  assert.equal(m.lines.filter(l=>l.role==='К опоре').length,3);
+  assert.equal(m.lines.at(-1).from.id,3);
+  assert.equal(m.lines.at(-1).from.no,2);
+  assert.match(root.html,/Л3\.1/);assert.match(root.html,/Л1\.3/);
+  const old=S.view[2];nodes.get('zin').onclick();assert.ok(S.view[2]<old);
+  nodes.get('route-3').onclick();
+  assert.match(root.html,/Каталог · Л3/);assert.match(root.html,/от Л1 · т\. 3/);
+  assert.equal(S.routeD.e.filter(e=>e.t==='T').map(e=>e.s).join(),'1,2,3,4');
+  const bytes=id=>{nodes.get(id).onclick();return window.saved.bytes;};
+  const text=id=>Buffer.from(bytes(id)).toString('latin1');
+  assert.equal(text('rtDXF').split('LWPOLYLINE').length-1,5);
+  assert.equal(text('rtSingleDXF').split('LWPOLYLINE').length-1,1);
+  assert.equal(text('rtPDF').match(/\/Type \/Page\b/g).length,5);
+  assert.equal(text('rtSinglePDF').match(/\/Type \/Page\b/g).length,1);
+  assert.equal(I.zipEntries(bytes('rtExcel')).filter(x=>x.name.includes('worksheets/sheet')).length,6);
+  assert.equal(I.zipEntries(bytes('rtZip')).filter(x=>x.name.endsWith('.dxf')).length,5);
+  assert.equal(new Set(I.routeDrawing(m.lines).e.filter(e=>e.t==='P').map(e=>e.l)).size,5);
+  assert.ok(I.precheck(S).issues.some(i=>i.rule==='Разбивка'&&i.message.includes('линий 5')));
+  nodes.get('routesOpen').onclick();assert.ok(!S.set.splitRoutes);assert.equal(S.res.kind,'line');
+});
+test('По линиям. Выбор вручную запоминается у проекта, сохраняется после отключения другого выезда и сбрасывается',async()=>{
+  const {I,api,S,nodes}=app();
+  api.addSurvey('a.are',acRaw(['связь','связь..']));
+  api.addSurvey('b.are',routeShape('4041'));
+  assert.ok(!S.set.splitRoutes);assert.ok(!S.res);
+  nodes.get('routesOpen').onclick();
+  nodes.get('route-2').onclick();
+  nodes.get('rtFrom').value='1004';nodes.get('rtTo').value='1003';nodes.get('rtApply').onclick();
+  const main=()=>I.splitRoutes(S).parts.find(c=>c.id==='vod').main.rows.map(r=>r.p.n0).join();
+  assert.equal(main(),'4,2,3');
+  const id=S.job.id;await api.saveJobNow();await api.closeJob();await api.openJob(id);
+  assert.equal(S.set.splitRoutes,true);assert.equal(main(),'4,2,3');
+  S.job.surveys[0].on=false;api.rebuild();api.compute();api.render();
+  assert.equal(main(),'4,2,3');
+  nodes.get('rtFrom').value='4';nodes.get('rtTo').value='3';nodes.get('rtFlip').onclick();
+  assert.equal(main(),'3,2,4');
+  nodes.get('rtReset').onclick();assert.equal(main(),'1,2,3');
+  nodes.get('routeBack').onclick();assert.ok(!S.set.splitRoutes);
+  await api.closeJob();api.addSurvey('other.are',routeShape('478'));
+  assert.ok(!S.set.splitRoutes);
+});
+test('По линиям. Вводы ТК в общий колодец, ветка на опору и переход через 4028',()=>{
+  const {I,api,S,nodes}=app();
+  const rows=[[0,0,'476'],[1,0,'478'],[19,0,'478..'],[20,0,'476'],[21,0,'478'],[30,0,'4028..'],[39,0,'478..'],[40,0,'476'],[20,1,'478'],[20,7,'478..'],[20,8,'65..']];
+  api.addSurvey('tk.are',routeRaw(rows));
+  nodes.get('routesOpen').onclick();
+  const m=I.splitRoutes(S);
+  assert.equal(m.lines.length,2);assert.equal(m.length,48);
+  assert.equal(m.lines[0].rows.map(r=>r.p.n).join(),'1,2,3,4,5,6,7,8');
+  assert.equal(m.lines[1].role,'К опоре');assert.equal(m.lines[1].from.no,4);
+  assert.equal(m.lines[1].rows.map(r=>r.p.n).join(),'4,9,10,11');
+  assert.equal(m.lines[1].net,'tk');
+  assert.ok(m.warn.some(w=>w.includes('колодцев')));
+});
+test('По линиям. Не пропадают рёбра цикла, незаданные связи и пересечение разных сетей не создают веток',()=>{
+  const {I}=app();
+  const parsed=I.parsePoints(routeRaw([[0,0,'4051'],[10,0,'4051..'],[10,10,'4051..,1'],
+      [4,-2,'4061'],[4,5,'4061..'],[4,4,'4051..5'],[13,14,'4051..98']]));
+  const m=I.splitRoutes({parsed,proj:{},set:{}});
+  assert.equal(m.parts.length,2);assert.equal(m.lines.length,3);assert.equal(m.edgeCount,4);
+  assert.equal(m.isolated.length,2);
+  const ring=m.lines.find(l=>l.to);
+  assert.ok(ring.from&&ring.to);assert.equal(ring.rows.length,2);
+  assert.ok(m.warn.some(w=>w.includes('Разные сети')));
+  assert.ok(m.warn.some(w=>w.includes('..98')));
+  assert.ok(Math.abs(m.length-27-Math.sqrt(200))<1e-8);
+});
+test('По линиям. Стыковка НО, сохранённый разрыв, смена типа участка и отсутствие связей',()=>{
+  const {I,S,api,nodes,root}=app();
+  api.openLineDemo();nodes.get('demoStage').onclick();nodes.get('routesOpen').onclick();
+  const first=I.splitRoutes(S);
+  assert.equal(first.length,40);assert.equal(first.lines[0].rows[2].p.sources.length,2);
+  api.toggleLink(S.res.m,'1010.000,500.000','1020.000,500.000');
+  const cut=I.splitRoutes(S);assert.equal(cut.length,30);assert.equal(cut.parts.length,2);
+  api.addSurvey('isolated.are',acRaw(['4041','4041']));
+  nodes.get('routesOpen').onclick();assert.match(root.html,/Нет связанных точек/);assert.ok(!nodes.has('rtDXF'));
+  api.addSurvey('linked.are',acRaw(['4091','4091..']));
+  const g=I.surveySections(S).groups.find(g=>g.id==='vst');
+  S.proj.audit={sections:{[g.key]:{type:'drain'}}};
+  assert.equal(I.splitRoutes(S).lines[0].net,'drain');
+});
+test('По линиям. Профиль трубы сохраняется, в PDF длинный ход продолжается без сброса номера',()=>{
+  const {I,api,nodes,S}=app();
+  const raw=acRaw(['4028',...Array(36).fill('4028..')]).map((p,i)=>({...p,num:String(19+i)}));
+  api.addSurvey('pipe.are',raw);
+  const model=JSON.stringify(S.res.m.pts);
+  nodes.get('routesOpen').onclick();
+  const m=I.splitRoutes(S);
+  assert.equal(m.lines.length,1);assert.equal(m.lines[0].rows[16].no,17);
+  assert.equal(m.lines[0].rows[16].p.n0,35);
+  const bytes=I.routePdf(m.lines,'Пример');
+  assert.equal(Buffer.from(bytes).toString('latin1').match(/\/Type \/Page\b/g).length,3);
+  nodes.get('routeBack').onclick();
+  assert.equal(JSON.stringify(S.res.m.pts),model);
+});

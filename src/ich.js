@@ -408,7 +408,7 @@ function build(P0, startN, names, net) {
   });
   const seen = new Set(), chains = [];
   adj.forEach((nb, n) => {
-    if (nb.size > 2) throw new Error('Труба ветвится в т.' + n + '. Проверьте связи. Ответвления ТК пока не поддерживаются.');
+    if (nb.size > 2) throw new Error('Труба ветвится в т.' + n + '. Проверьте связи. Для разбивки откройте «По линиям».');
   });
   adj.forEach((nb, n) => {
     if (seen.has(n) || nb.size > 1) return;
@@ -433,7 +433,7 @@ function build(P0, startN, names, net) {
   });
   const deg = new Map(wells.map(w => [w, spans.filter(s => s.a === w || s.b === w)]));
   const branch = wells.filter(w => deg.get(w).length > 2);
-  if (branch.length) throw new Error('Трасса ветвится в колодце т.' + branch.map(w => w.c.n).join(', т.') + '. Ответвления пока не поддерживаются.');
+  if (branch.length) throw new Error('Трасса ветвится в колодце т.' + branch.map(w => w.c.n).join(', т.') + '. Для разбивки откройте «По линиям».');
   const lonely = wells.filter(w => !deg.get(w).length);
   lonely.forEach(w => warn.push('Колодец т.' + w.c.n + ' не соединён трубами — в ИЧ не попал.'));
   const endw = wells.filter(w => deg.get(w).length === 1);
@@ -761,11 +761,18 @@ function splitRepeatedSpans(edges, raw, keyOf, warn, ambiguous) {
   return duplicates;
 }
 
-function buildLine(P0, net, names, opt) {
+// Для разбивки разных сетей сначала разрешаем ссылки на полном списке выезда.
+// Стыковка и учёт повторных отрезков такие же, как при оформлении НО.
+function networkGraph(P0, net, opt, pairs) {
   const N = net, warn = [];
   opt = opt || {};
   const all = P0.map(p => Object.assign({ ses: p.s || 0 }, p)).sort((a, b) => a.n - b.n);
-  const { sources, refs, excludedGnb } = lineSources(all, N, warn);
+  let sources, refs, excludedGnb;
+  if (pairs) {
+    sources=all; refs=new Map(all.map(p=>[p,[]]));
+    const by=new Map(all.map(p=>[p.n,p]));
+    for(const [a,b] of pairs)refs.get(by.get(b.n)).push(by.get(a.n));
+  } else ({ sources, refs, excludedGnb } = lineSources(all, N, warn));
   if (!sources.length) throw new Error('В съёмке нет точек сети ' + N.name + '.');
   // Храним исходные измерения отдельно от редактируемых точек ИЧ, включая все выезды.
   const original = sources.map(p => Object.assign({}, p));
@@ -826,6 +833,10 @@ function buildLine(P0, net, names, opt) {
   manCut = cutApplied.size;
   for (const [a,b] of additions) putEdge(a, b, true);
   const edges = Array.from(edgeMap.values());
+  return {P,edges,warn,sourcePairs,joined:gone.size,duplicates,excludedGnb,missingH:noHeight.length,manAdd,manCut};
+}
+function buildLine(P0, net, names, opt) {
+  const N=net, graph=networkGraph(P0,net,opt), {P,edges,warn}=graph;
   if (!edges.length) warn.push('Точки не соединены. Проверьте коды или задайте отрезки кнопкой «Связи».');
   // труба между концом футляра и опорой: состав берём у соседней трубы (через футляр или с другой стороны)
   for (let pass = 0; pass < 3; pass++) edges.forEach(e => {
@@ -898,7 +909,7 @@ function buildLine(P0, net, names, opt) {
     const list = Object.keys(bad).slice(0, 6).map(k => k + ' ×' + bad[k]).join(', ');
     warn.push('Состав труб не найден у части участков — они подписаны «состав не указан». ' + (empty ? 'Точек труб и футляров без доп. кода: ' + empty + '. ' : '') + (list ? 'Не распознаны доп. коды: ' + list + '. ' : '') + 'Ожидается вид _1d63, _2x110 или _63.');
   }
-  return { kind: 'line', net: N, points: P, poles, edges, runs, secs, tot, warn, sourcePairs, joined: gone.size, duplicates, excludedGnb, missingH: noHeight.length, relabel, manAdd, manCut };
+  return { kind: 'line', net: N, points: P, poles, edges, runs, secs, tot, warn, sourcePairs:graph.sourcePairs, joined:graph.joined, duplicates:graph.duplicates, excludedGnb:graph.excludedGnb, missingH:graph.missingH, relabel, manAdd:graph.manAdd, manCut:graph.manCut };
 }
 function drawLine(D, m, opt) {
   // слои и подписи — как в принятых ИЧ МГГТ: номера точек, промеры между точками (1 знак), «2ПНД трубы d110», «оп.N»
@@ -1298,7 +1309,7 @@ const DEMO_PROJECT = { object: 'Пример (условные данные)', w
   spans: [{ n: 1, d: 110, len: 39.50 }, { n: 1, d: 110, len: 39.40, casing: { D: 325, L: 23.0 } }, { n: 1, d: 110, len: 37.30 }] };
 
 // сведения об авторе: подпись и отпечаток — как в «Абрисе» и других программах автора; удалять и изменять нельзя
-const APP = { name: 'ИЧ', version: '1.4.0', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
+const APP = { name: 'ИЧ', version: '1.5.0', year: 2026, author: 'd1sco', authorMark: 'sha256:328908ed1181127a9f21b77d19d70a47e4ad0be284785c97777810ddff0d519a' };
 APP.notice = '© ' + APP.author + ', ' + APP.year + '. Все права защищены. Отпечаток автора ' + APP.authorMark;
-window.ICH = { APP, rnd, zip, xe, unit, cp1251, drawNotes, catalogXlsx, NETS, detectNets, surveyLinks, cableGroups, directPipePoints, compOf, FIELD_CODES, codeModes, linkModes, codeTypes, fieldKey, fixedCode, langIndex, buildLine, drawLine, drawLineTable, decode, readDXF, readARE, parsePoints, build, compare, Dwg, drawPlan, drawProfile, drawWells, toDXF, toSVG, fnum, num, esc, demo, DEMO_PROJECT };
+window.ICH = { APP, rnd, zip, xe, unit, cp1251, drawNotes, catalogXlsx, NETS, detectNets, surveyLinks, cableGroups, directPipePoints, compOf, FIELD_CODES, codeModes, linkModes, codeTypes, fieldKey, fixedCode, langIndex, networkGraph, buildLine, drawLine, drawLineTable, decode, readDXF, readARE, parsePoints, build, compare, Dwg, drawPlan, drawProfile, drawWells, toDXF, toSVG, fnum, num, esc, demo, DEMO_PROJECT };
 })();

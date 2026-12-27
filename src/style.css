@@ -228,3 +228,59 @@ svg.draw .pipePlan polyline:first-child{stroke-width:2}
   .acResults{position:static}
   #acGroup{width:100%}
 }
+
+/* Режим «По линиям» */
+.btn.rtOpen{background:#e8f4f2;color:#12534e;border-color:#accfc9;font-weight:600}
+.rtWork{grid-template-columns:235px minmax(0,1fr) clamp(340px,29vw,485px)}
+.rtWork .side,.rtWork .card{min-width:0}
+.rtWork .desk{min-height:0}
+.rtWork .rtList{margin-top:12px}
+.rtWork .net{padding:9px 10px;overflow-wrap:anywhere}
+.rtWork .net.on{box-shadow:inset 0 0 0 1px #253c67;background:#edf3fa}
+.rtLine.trunk{border-left-color:#1f3a93}
+.rtLine.branch{border-left-color:#2c7a4b}
+.rtLine.pole{border-left-color:#b0188f}
+.rtLine.close{border-left-color:#b3261e}
+.rtWork .tabs{align-items:center;padding-bottom:5px}
+.rtLabel{font-weight:600;color:#263545;padding:4px 0}
+.rtLegend{margin:0 14px;background:#fff;border-top:1px solid var(--line);font-size:13px;padding:8px 12px}
+.rtWork svg.draw text{paint-order:stroke;stroke:#fff;stroke-width:.2em;stroke-linejoin:round}
+.rtWork svg.draw polyline{stroke-width:1.55}
+.rtWork .rtEmpty{padding:20px;margin:14px;background:#fff;border-radius:6px}
+.rtEnds,.rtExports{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.rtExports{margin:14px 0 8px}
+.rtExports .btn{font-size:13px;padding:9px 4px}
+.rtWork summary{cursor:pointer;font-size:13px;font-weight:600}
+.rtSettings,.rtJob,.rtWarn{margin-top:12px;padding:10px;border:1px solid #d6dadd;background:#fafbfc;border-radius:6px}
+.rtSettings .fld,.rtSettings select{min-width:0}
+.rtSettings .row{margin-bottom:0}
+.rtJob{padding:8px}
+.rtJob .jobbox{border:0;padding:0;margin:6px 0;background:none}
+.rtWarn{background:#fff7e6;border-color:#f5d894}
+.rtWarn .issue{margin:7px 0 0}
+.rtTable{max-height:48vh;overflow:auto}
+.rtTable .sum{font-size:12px;white-space:nowrap}
+.rtTable td,.rtTable th{padding:6px 5px;text-align:right}
+.rtTable thead th{position:sticky;top:0;background:#edf1f7}
+.rtTable td:first-child{color:#1f3a93;font-weight:600}
+@media(max-width:1150px){
+  .rtWork{grid-template-columns:216px minmax(0,1fr)}
+  .rtWork .desk{height:68vh;min-height:360px}
+  .rtWork .side{max-height:68vh}
+  .rtWork .card{overflow:visible}
+  .rtTable{max-height:none}
+}
+@media(max-width:720px){
+  .rtWork{grid-template-columns:minmax(0,1fr)}
+  .rtWork .side{max-height:none;padding:10px}
+  .rtWork .side h2,.rtWork .side>.row,.rtWork .side>.jobbox{display:none}
+  .rtWork .side>.fine{margin:0}
+  .rtList{display:flex;flex-direction:row;overflow-x:auto;padding-bottom:4px;scroll-snap-type:x proximity}
+  .rtList .net{min-width:164px;scroll-snap-align:start}
+  .rtWork .desk{height:53vh}
+  .rtWork .rtJob{margin-top:5px}
+  .rtWork .desk-scroll,.rtWork .rtLegend{margin:0 8px}
+  .rtWork .tabs{padding:6px 8px 3px}
+  .rtWork .rtLabel{font-size:13px}
+  .rtWork .rtLegend{font-size:12px}
+}

@@ -3,7 +3,7 @@
 'use strict';
 const I = window.ICH, $ = s => document.querySelector(s), esc = I.esc, fnum = I.fnum, num = I.num;
 const KEY = 'ich.v1';
-const newSettings = () => ({ mode:'fact', tol:10, profile:true, start:'auto', marks:true, dims:true, nums:true, join:10 });
+const newSettings = () => ({ splitRoutes:false, mode:'fact', tol:10, profile:true, start:'auto', marks:true, dims:true, nums:true, join:10 });
 const newObj = () => ({ org:'', kind:'кабеля наружного освещения', object:'', ks:'', contract:'', cableL:'', author:'', device:'', z:true });
 const newTables = () => ({ object:'', wells:[], spans:[] });
 const S = {file:null,raw:null,parsed:null,res:null,err:null,tab:'plan',view:null,set:newSettings(),obj:newObj(),proj:newTables(),page:0,filter:'all'};
@@ -19,7 +19,7 @@ function resetSession() {
   clearTimeout(deb);
   S.set=newSettings(); S.proj=newTables(); S.obj=newObj(); S.spec={text:'',src:''};
   S.gnb={...I.GNB_DEFAULT}; S.page=0; S.filter='all'; S.link={on:false,a:null}; S.pickFor=null;
-  S.demoProj=false; S.demo=false; S.lineDemo=null; S.replaceId=null; S.view=null; S.tab='plan'; S.focus=null;
+  S.routeId=0; S.routePart=0; S.routeD=null; S.demoProj=false; S.demo=false; S.lineDemo=null; S.replaceId=null; S.view=null; S.tab='plan'; S.focus=null;
 }
 
 // ---------- проекты ИЧ: несколько съёмок в одном проекте, всё хранится в браузере ----------
@@ -38,6 +38,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const dmy = t => t ? new Date(t).toLocaleDateString('ru-RU') : '';
 // точки всех включённых съёмок проекта — в один список; у каждой точки пометка, из какой она съёмки
 function rebuild() {
+  S.routeId=0;S.routePart=0;
   const j = S.job, raw = [];
   j.surveys.forEach((sv, i) => { if (sv.on !== false) sv.raw.forEach(p => raw.push(Object.assign({}, p, { s: i, sname: sv.name }))); });
   S.set.fieldCodes ||= savedCodes;
@@ -347,8 +348,10 @@ const baseName = () => (S.file || 'ИЧ').replace(/\.[^.]+$/, '');
 function geoDwg(pts) {
   const D = new I.Dwg(); D.geoN = 0;
   if (S.geo && pts.length) {
-    const pad = num(S.set.geoPad) || 40, xs = pts.map(p => p.x), ys = pts.map(p => p.y);
-    D.geoN = I.addGeo(D, S.geo.G, [Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) + pad, Math.max(...ys) + pad]);
+    const pad = num(S.set.geoPad) || 40;
+    let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+    for(const {x,y} of pts){x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x);y1=Math.max(y1,y);}
+    D.geoN = I.addGeo(D, S.geo.G, [x0-pad,y0-pad,x1+pad,y1+pad]);
   }
   return D;
 }
@@ -386,7 +389,7 @@ function compute() {
     const f = det.found.find(x => x.net.id === S.set.net) || det.found.find(x => x.net.kind) || det.found[0];
     if (!f) throw new Error('Нет однозначной трассы. Откройте «Коды и связи», проверьте пропуски и выберите сеть для допкодов.');
     const net = S.netSel = f.net;
-    if (!net.kind) throw new Error('Сеть «' + net.name + '» распознана, доступна предпроверка точек и характеристик через «Авточекер». Построение листов этой сети пока не реализовано.');
+    if (!net.kind) throw new Error('Сеть «' + net.name + '» распознана, доступна предпроверка точек и характеристик через «Авточекер». Для схемы и каталога нажмите «По линиям».');
     if (net.kind === 'pipe') { computePipe(P); return; }
     if (net.kind === 'line') {
       // После следующего выезда с точками другой сети остаёмся на прежней ИЧ.
@@ -706,7 +709,7 @@ function netsBlock() {
   const d = S.det; if (!d) return '';
   let h = '<h3 class="sh">Сети в съёмке</h3>';
   if (!d.found.length) h += '<p class="fine">Для построения нужна трасса. Проверьте TXT в разделе «Коды и связи» или добавьте сокращения кнопкой «Коды».</p>';
-  h += '<div class="nets">' + d.found.map(f => '<button class="net' + (S.netSel === f.net ? ' on' : '') + '" data-net="' + f.net.id + '"><b>' + esc(f.net.name) + '</b><span>' + esc(f.codes) + '</span><em class="' + (f.net.kind ? 'yes' : 'no') + '">' + (f.net.kind === 'wells' ? 'ИЧ: план, профиль, сверка' : f.net.kind === 'line' ? 'ИЧ: план и ведомость' : f.net.kind === 'pipe' ? 'План, профиль и отметки' : f.net.kind === 'gnb' ? 'ИЧ: профиль, сечения, протокол' : 'Предпроверка съёмки') + '</em></button>').join('') + '</div>';
+  h += '<div class="nets">' + d.found.map(f => '<button class="net' + (S.netSel === f.net ? ' on' : '') + '" data-net="' + f.net.id + '"><b>' + esc(f.net.name) + '</b><span>' + esc(f.codes) + '</span><em class="' + (f.net.kind ? 'yes' : 'no') + '">' + (f.net.kind === 'wells' ? 'ИЧ: план, профиль, сверка' : f.net.kind === 'line' ? 'ИЧ: план и ведомость' : f.net.kind === 'pipe' ? 'План, профиль и отметки' : f.net.kind === 'gnb' ? 'ИЧ: профиль, сечения, протокол' : 'Схема по линиям и предпроверка') + '</em></button>').join('') + '</div>';
   if (d.situ) h += '<p class="fine">Ситуация (7…): ' + d.situ + ' т. — в ИЧ не входит.</p>';
   if (d.unknown.length) h += '<p class="issue">Неизвестные коды: ' + esc(d.unknown.join(', ')) + '</p>';
   return h;
@@ -1043,7 +1046,134 @@ function bindCommon() {
   const d = $('#dxf'); if(d && S.res?.fit){d.disabled=true;d.textContent='Выдача только по факту';} if (d && !S.geo) { d.textContent = 'ИЧ (DXF) — нужна геоподоснова'; d.classList.remove('primary'); }
   if (d) d.onclick = () => { clearTimeout(deb);save();compute(); if (!S.res) {render();return;} if (!S.geo) { toast('Сначала откройте геоподоснову (DXF МГГТ): ИЧ выдаётся только на ней.'); S.pickFor = 'geo'; pick('.dxf'); return; } if(S.res.kind==='pipe' && S.res.m.errors.length){render();toast(S.res.m.errors[0]);return;} if(S.res.kind==='line'){downloadLine(false);return;} if(!S.res.D.geoN){toast('Геоподоснова не попадает в окно ИЧ. Проверьте систему координат.');return;} if(S.res.fit){toast('Режим «Под проект» только для сравнения. Для выдачи выберите «По факту».');return;} download(I.toDXF(S.res.D), baseName() + (S.res.kind === 'gnb' && S.gnb.no ? ' — ГНБ ' + S.gnb.no : '') + (S.res.kind==='pipe' && S.res.m.draft ? ' — черновик.dxf' : ' — ИЧ.dxf'), 'application/dxf'); toast('ИЧ сохранена: AutoCAD 2000 DXF.'); };
 }
+// Независимый режим для всех включённых сетей. Обычная модель S.res
+// остаётся доступной для проверки, редактирования и возврата к профилю.
+function switchRoutes(){
+  clearTimeout(deb);
+  S.set.splitRoutes=!S.set.splitRoutes;
+  S.focus=null;S.view=null;S.routeId=0;S.routePart=0;
+  save();compute();render();
+}
+function openRouteDemo(){
+  saveJobNow(); S.job=null; resetSession(); if(S.pdf)URL.revokeObjectURL(S.pdf.url);
+  S.pdf=null; S.pendingRD=null; S.geo=null; S.demo=true;
+  try {localStorage.removeItem('ich.job');}catch(e){}
+  S.file='Пример с ответвлениями';
+  S.raw=[
+    [0,0,'491'],[16,0,'491..'],[32,0,'491..'],[48,0,'491..'],[64,4,'491..'],[80,4,'491..'],
+    [32,12,'491..3'],[39,19,'491..'],[46,19,'491..'],
+    [16,-9,'491..2'],[16,-14,'65..'],[54,-6,'491..4'],[58,-10,'65..'],
+    [25,16,'491..7'],[22,19,'65..']
+  ].map(([x,y,txt],i)=>({x:x+1000,y:y+500,H:149+i*.04,txt,num:String(i+1)}));
+  S.parsed=I.parsePoints(S.raw);switchRoutes();
+}
+function renderRoutes(){
+  let m;
+  try {m=I.splitRoutes(S);}
+  catch(e){
+    $('#app').innerHTML=topBar()+'<div class="pad"><p class="issue">'+esc(e.message)+'</p><button class="btn" id="routeBack">Обычный режим</button></div>';
+    bindTop();$('#routeBack').onclick=switchRoutes;return;
+  }
+  const lines=m.lines, selected=lines[S.routeId-1], shown=selected?[selected]:lines;
+  const c=m.parts[selected?.component??S.routePart]||m.parts[0];
+  const points=shown.flatMap(l=>l.rows.map(r=>r.p));
+  const drawing=I.routeDrawing(shown,geoDwg(points));
+  S.routeD=drawing;
+  const ref=I.routeLink;
+  const name=l=>esc(I.routeTitle(l));
+  const note=l=>l.from?'от '+ref(l.from)+(l.to?' до '+ref(l.to):''):'';
+  const option=(p,q)=>'<option value="'+p.n+'"'+(p===q?' selected':'')+'>'+esc(I.routeSource(p))+(p.code==='65'?' · опора':'')+'</option>';
+  const list=lines.map(l=>'<button id="route-'+l.id+'" class="net rtLine '+(l.to?'close':!l.from?'trunk':l.role==='К опоре'?'pole':'branch')+
+    (l===selected?' on':'')+'" aria-pressed="'+(l===selected)+'"><b>'+name(l)+'</b>'+
+    '<span>'+esc(l.network)+'</span><span>'+(l.from?note(l)+' · ':'')+l.rows.length+' т. · '+fnum(l.length)+' м</span></button>').join('');
+  const side='<h2>Разбивка трассы</h2><p class="fine">Магистралей '+m.parts.length+' · линий '+lines.length+' · '+fnum(m.length)+' м</p>'+
+    (lines.length?'<div class="nets rtList"><button id="routeAll" class="net'+(!selected?' on':'')+'"><b>Все линии</b><span>Общий план · '+m.edgeCount+' отр.</span></button>'+list+'</div>':'')+
+    '<div class="row"><button id="routeBack" class="btn small">Обычный режим</button></div>'+
+    (S.job?'<details class="rtJob"><summary>Выезды и коды</summary>'+jobBlock()+'</details>':jobBlock());
+  const desk=lines.length?'<div class="tabs"><span class="rtLabel">'+(selected?name(selected):'Все линии')+'</span>'+zoomBar()+'</div>'+
+    '<div class="desk-scroll" id="vp"><svg id="svg" class="draw" xmlns="http://www.w3.org/2000/svg"><g fill="none">'+I.toSVG(drawing)+'</g></svg></div>'+
+    '<div class="rtLegend">'+(selected?'Точка 1 · '+(selected.from?note(selected):'начало магистрали'):'Л2.1 — линия 2, точка 1. Выберите линию на плане или в списке.')+'</div>'+
+    '<p class="desk-hint">'+viewHint+'</p>':
+    '<div class="rtEmpty"><h2>Нет связанных точек</h2><p>Для линии нужны хотя бы две точки одной сети со связью. В поле кода «..» означает предыдущую точку, «..3» — точку № 3 в том же выезде.</p><p>Проверьте «Коды и связи» или выберите вид сети в «Авточекере».</p></div>';
+  const summary=selected?'<h2>'+name(selected)+'</h2><b>'+esc(selected.network)+'</b><p class="fine">'+(selected.from?'Точка 1 '+note(selected)+' · ':'')+
+    selected.rows.length+' т. · '+fnum(selected.length,3)+' м</p>':'<h2>Все линии</h2><p class="fine">Каждая линия начинается с 1. Узел присоединения повторяется в обоих каталогах. Каждый отрезок учтён один раз.</p>';
+  const settings=!c?'':'<details class="rtSettings"'+(c.manual?' open':'')+'><summary>Выбрать магистраль · Л'+c.main.id+(c.manual?' вручную':' автоматически')+'</summary>'+
+    '<p class="fine">Автоматически выбирается самый длинный путь по плану. При двух обычных концах отводы к опорам остаются отдельными. Можно указать другие концы или поменять направление.</p>'+
+    (m.parts.length>1&&!selected?'<label class="fld">Участок<select id="rtPart">'+m.parts.map(p=>'<option value="'+p.index+'"'+(p===c?' selected':'')+'>Л'+p.main.id+' · '+esc(p.network)+'</option>').join('')+'</select></label>':'')+
+    '<div class="rtEnds"><label class="fld">Начало · выезд / №<select id="rtFrom">'+c.ends.map(p=>option(p,c.from)).join('')+'</select></label>'+
+    '<label class="fld">Конец · выезд / №<select id="rtTo">'+c.ends.map(p=>option(p,c.to)).join('')+'</select></label></div>'+
+    '<div class="row"><button class="btn small primary" id="rtApply">Применить</button><button class="btn small" id="rtFlip">Развернуть</button><button class="btn small" id="rtReset">Автовыбор</button></div></details>';
+  const warnings=(S.demo?'<p class="fine">Учебные данные. Изменения примера не сохраняются.</p>':'')+
+    (m.joined||m.duplicates?'<p class="fine">Совмещено точек — '+m.joined+'. Повторных отрезков — '+m.duplicates+'.</p>':'')+
+    (S.geo&&!drawing.geoN&&lines.length?'<p class="issue">Подоснова вне окна плана. Проверьте координаты.</p>':'')+
+    (m.warn.length?'<details class="rtWarn" '+(m.warn.length<4||!lines.length?'open':'')+'><summary>Проверить ('+m.warn.length+')</summary>'+
+    m.warn.map(w=>'<p class="issue">'+esc(w)+'</p>').join('')+'</details>':'');
+  const exports=lines.length?'<div class="rtExports">'+
+    '<button class="btn primary" id="rtExcel">Excel · все линии</button><button class="btn" id="rtPDF">PDF · все листы</button>'+
+    '<button class="btn" id="rtDXF">Общий DXF</button><button class="btn" id="rtZip">ZIP · по линиям</button>'+
+    (selected?'<button class="btn" id="rtSingleDXF">DXF · Л'+selected.id+'</button><button class="btn" id="rtSinglePDF">PDF · Л'+selected.id+'</button>':'')+'</div>'+
+    (S.geo?'<label class="chk"><input type="checkbox" id="rtGeo"'+(S.set.routeGeo?' checked':'')+'>Включить подоснову в DXF</label>':'')+
+    '<p class="fine">Рабочие схемы по съёмке. В ZIP отдельные DXF, каталог Excel и PDF по листам. Для профиля и выпуска ИЧ вернитесь в обычный режим.</p>':'';
+  const catalog=selected?'<h3>Каталог · Л'+selected.id+'</h3><div class="rtTable"><table class="sum"><thead><tr><th>№</th><th>Выезд / №</th><th>X</th><th>Y</th><th>H</th><th>S, м</th></tr></thead><tbody>'+
+    selected.rows.map(({no,p,st})=>'<tr><td>'+no+'</td><td>'+esc(p.sources.map(I.routeSource).join(', '))+'</td><td>'+fnum(p.y,3)+'</td><td>'+fnum(p.x,3)+'</td><td>'+fnum(p.H,3)+'</td><td>'+fnum(st,3)+'</td></tr>').join('')+
+    '</tbody></table></div><p class="fine">H по съёмке. S от точки 1 в плане. В «Авточекере» используйте номер прибора.</p>':'';
+  $('#app').innerHTML=topBar()+'<div class="work rtWork"><aside class="side">'+side+'</aside><main class="desk">'+desk+
+    '</main><aside class="card">'+summary+settings+exports+warnings+catalog+'</aside></div>';
+  bindTop();$('#routeBack').onclick=switchRoutes;
+  function show(id,keep=false){
+    const y=$('.rtWork .side')?.scrollTop||0, x=$('.rtList')?.scrollLeft||0;
+    S.routeId=id;S.view=null;render();
+    const el=$('.rtWork .side');if(el)el.scrollTop=y;
+    if($('.rtList'))$('.rtList').scrollLeft=x;
+    if(keep&&$('.rtSettings'))$('.rtSettings').open=true;
+  }
+  if(!lines.length)return;
+  $('#routeAll').onclick=()=>show(0);
+  for(const l of lines)$('#route-'+l.id).onclick=()=>show(l.id);
+  if($('#rtPart'))$('#rtPart').onchange=e=>{S.routePart=+e.target.value;show(0,true);};
+  function apply(reset){
+    const find=k=>c.ends.find(p=>p.n===+$(k).value);
+    const a=find('#rtFrom'),b=find('#rtTo');
+    if(!reset&&(!a||!b||a===b)){toast('Укажите два разных конца магистрали.');return;}
+    I.chooseTrunk(S,c,reset?null:a,reset?null:b);save();S.routePart=c.index;show(0,true);
+  }
+  $('#rtApply').onclick=()=>apply(false);$('#rtReset').onclick=()=>apply(true);
+  $('#rtFlip').onclick=()=>{const a=$('#rtFrom'),b=$('#rtTo');[a.value,b.value]=[b.value,a.value];apply(false);};
+  if($('#rtGeo'))$('#rtGeo').onchange=e=>{S.set.routeGeo=e.target.checked;save();};
+  function dxf(seq){
+    const bg=S.set.routeGeo&&S.geo?geoDwg(seq.flatMap(l=>l.rows.map(r=>r.p))):undefined;
+    if(bg&&!bg.geoN)throw Error('Для Л'+seq[0].id+' нет подосновы в окне. Проверьте координаты или отключите её в DXF.');
+    return I.toDXF(I.routeDrawing(seq,bg));
+  }
+  const base=baseName(), book=()=>I.routeBook(m,base), pdf=()=>I.routePdf(lines,base);
+  const out=(key,fn,ext,mime)=>{$(key).onclick=()=>{
+    try{download(fn(),base+' — '+ext,mime);}catch(e){toast(e.message||String(e));}
+  };};
+  out('#rtExcel',book,'линии.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  out('#rtPDF',pdf,'схемы.pdf','application/pdf');
+  out('#rtDXF',()=>dxf(lines),'линии.dxf','application/dxf');
+  out('#rtZip',()=>I.zip([['Линии.xlsx',book()],['Схемы.pdf',pdf()],...lines.map(l=>[I.routeLayer(l)+'.dxf',dxf([l])])]),'по линиям.zip','application/zip');
+  if(selected){
+    out('#rtSingleDXF',()=>dxf(shown),'Л'+selected.id+'.dxf','application/dxf');
+    out('#rtSinglePDF',()=>I.routePdf(shown,base),'Л'+selected.id+'.pdf','application/pdf');
+  }
+  bindView(selected?null:e=>{
+    const r=$('#svg').getBoundingClientRect(),[x,y,w,h]=S.view, k=Math.max(w/r.width,h/r.height);
+    const px=x+w/2+(e.clientX-r.left-r.width/2)*k,py=-y-h/2-(e.clientY-r.top-r.height/2)*k;
+    let best=10*k,which=0;
+    for(const l of lines)for(let i=1;i<l.rows.length;i++){
+      const a=l.rows[i-1].p,b=l.rows[i].p,dx=b.x-a.x,dy=b.y-a.y;
+      const t=Math.max(0,Math.min(1,((px-a.x)*dx+(py-a.y)*dy)/(dx*dx+dy*dy)));
+      const d=Math.hypot(px-a.x-t*dx,py-a.y-t*dy);
+      if(d<best){best=d;which=l.id;}
+    }
+    if(which)show(which);
+  });
+}
+
 function render() {
+  if(S.parsed && S.set.splitRoutes){renderRoutes();return;}
+  S.routeD=null;
   const oldCard=$('.pipeCard'), oldSide=oldCard && $('.side');
   const top=oldCard?.scrollTop||0, sideTop=oldSide?.scrollTop||0;
   if (S.parsed && S.res?.kind==='pipe') {
@@ -1131,9 +1261,11 @@ function bindAuthorMark() {
   };
 }
 function topBar() {
+  const routes=S.parsed?'<button class="btn rtOpen" id="routesOpen" title="Магистрали и ответвления с нумерацией от 1">'+
+    (S.set.splitRoutes?'Обычный режим':'По линиям')+'</button>':'<button class="btn rtOpen" id="routeDemo">Пример с ветками</button>';
   return '<header class="top"><div class="brand"><span class="mark">ИЧ</span><span class="sep"></span><span class="sub">исполнительный чертёж<br>по съёмке</span></div>'
     + '<div class="top-info">' + (S.file ? esc(S.file) : 'съёмка → план, профиль, ведомость и сверка с проектом') + '</div>'
-    + '<div class="top-actions"><button class="btn ghost" id="jobs" title="Список сохранённых проектов ИЧ">Проекты</button><button class="btn" id="open">' + (S.job ? 'Добавить съёмку…' : 'Открыть съёмку…') + '</button><button class="btn' + (S.geo ? ' ghost' : '') + '" id="geotop" title="Геоподоснова МГГТ в DXF — обязательна для ИЧ">' + (S.geo ? 'Геоподоснова ✓' : 'Геоподоснова…') + '</button><button class="btn ghost" id="projtop" title="Рабочая документация: PDF для просмотра, DXF для сопоставления трассы, опор и спецификации">РД (проект)…</button><button class="btn auditLaunch" id="auditOpen" aria-haspopup="dialog">Авточекер</button><button class="btn" id="codesOpen" aria-haspopup="dialog">Коды</button><button class="btn ghost" id="lineDemo">Пример НО</button><button class="btn ghost" id="demo">Пример ТК</button><button class="btn ghost" id="help">Справка</button></div></header>'
+    + '<div class="top-actions"><button class="btn ghost" id="jobs" title="Список сохранённых проектов ИЧ">Проекты</button><button class="btn" id="open">' + (S.job ? 'Добавить съёмку…' : 'Открыть съёмку…') + '</button><button class="btn' + (S.geo ? ' ghost' : '') + '" id="geotop" title="Геоподоснова МГГТ в DXF — обязательна для ИЧ">' + (S.geo ? 'Геоподоснова ✓' : 'Геоподоснова…') + '</button><button class="btn ghost" id="projtop" title="Рабочая документация: PDF для просмотра, DXF для сопоставления трассы, опор и спецификации">РД (проект)…</button>'+routes+'<button class="btn auditLaunch" id="auditOpen" aria-haspopup="dialog">Авточекер</button><button class="btn" id="codesOpen" aria-haspopup="dialog">Коды</button><button class="btn ghost" id="lineDemo">Пример НО</button><button class="btn ghost" id="demo">Пример ТК</button><button class="btn ghost" id="help">Справка</button></div></header>'
     + '<dialog id="auditDialog" aria-label="Авточекер ИЧ"></dialog><dialog id="codesDialog" aria-label="Справочник кодов"></dialog>'+authorFooter();
 }
 // ---------- что нужно для корректной ИЧ: подсказка на старте и в работе ----------
@@ -1173,15 +1305,15 @@ const viewHint = window.matchMedia?.('(pointer: coarse)').matches
   ? 'Два пальца — масштаб · один палец — сдвиг'
   : 'Колёсико — масштаб · тянуть левой кнопкой или зажатым колёсиком — сдвиг · двойной щелчок — ближе · 0 — целиком';
 function zoomBar(extra = '') {
-  if (!S.res || ['review', 'check', 'pdf'].includes(S.tab)) return '';
+  if (!S.routeD && (!S.res || ['review', 'check', 'pdf'].includes(S.tab))) return '';
   return '<div class="zoombar">' + extra
     + '<button class="btn small" id="zout" title="Отдалить (−)">−</button>'
     + '<button class="btn small" id="zin" title="Приблизить (+)">+</button>'
     + '<button class="btn small" id="zfit" title="Показать целиком (0)">Целиком</button></div>';
 }
 function fitView(name) {
-  const b = S.res && (S.res.D.box[name] || S.res.D.box.all); if (!b) return;
-  const pad = Math.max(b[2] - b[0], b[3] - b[1]) * 0.04 + 2;
+  const b = S.routeD ? S.routeD.box.plan : S.res && (S.res.D.box[name] || S.res.D.box.all); if (!b) return;
+  const pad = Math.max(b[2] - b[0], b[3] - b[1]) * (S.routeD ? 0.075 : 0.04) + (S.routeD ? 0.45 : 2);
   S.view = [b[0] - pad, -b[3] - pad, b[2] - b[0] + 2 * pad, b[3] - b[1] + 2 * pad]; applyView();
 }
 function applyView() { const s = $('#svg'); if (s && S.view) s.setAttribute('viewBox', S.view.map(v => v.toFixed(3)).join(' ')); }
@@ -1262,8 +1394,10 @@ function bindTop() {
   bindAuthorMark();
   const audit=()=>{
     clearTimeout(deb);save();compute();
-    I.openPrecheck(S,{save,download,base:baseName,close:()=>{save();render();}});
+    I.openPrecheck(S,{save,download,base:baseName,close:()=>{if(S.set.splitRoutes){S.routeId=0;S.view=null;}save();render();}});
   };
+  if($('#routesOpen'))$('#routesOpen').onclick=switchRoutes;
+  if($('#routeDemo'))$('#routeDemo').onclick=openRouteDemo;
   $('#auditOpen').onclick=audit;
   if($('#auditHere'))$('#auditHere').onclick=audit;
   $('#codesOpen').onclick=showCodes;
@@ -1358,12 +1492,13 @@ function showHelp() {
   const v = document.createElement('div'); v.className = 'veil';
   v.innerHTML = '<div class="modal wide"><div class="modal-head"><h2>Справка</h2><button class="btn small" id="hx">Закрыть</button></div><div class="modal-body help">'
     + '<h3>Что делает программа</h3><p>Строит ИЧ по фактической съёмке. <a href="https://github.com/ritafeshchuk-wq/ICH/blob/main/docs/examples.md" target="_blank" rel="noopener noreferrer">Образцы чертежей по видам сетей ↗</a>. Сверяет съёмку с проектом и показывает, что расходится. Всё считается в браузере, файлы никуда не уходят.</p>'
+    + '<h3>Магистрали и ответвления</h3><p>Откройте съёмку и нажмите «По линиям». В каждой связной части сети появятся магистраль и ветви. На общей схеме Л2.1 означает точку 1 линии 2. Нажмите на линию, чтобы открыть её план и каталог с номерами от 1. Ветвь начинается в точке присоединения. Для смены направления или концов выберите «Выбрать магистраль». Сверьте замыкания и автоматически найденные вводы по проекту.</p><p>Excel содержит отдельный лист каждой линии, PDF — схемы и каталоги. В общем DXF каждая линия идёт своей полилинией на своём слое. ZIP содержит отдельные DXF. Переключатель «Обычный режим» возвращает стандартную нумерацию и специализированные чертежи. Выбор сохраняется в проекте.</p>'
     + '<h3>Авточекер ИЧ</h3><p>Откройте съёмку и нажмите «Авточекер». Сначала видны замечания по всем включённым выездам. Нажмите название участка у замечания, чтобы открыть его параметры. Проверьте вид сети, способ прокладки и характеристики. Для самотёка укажите направление стока. Кнопка «Отчёт Excel» выгружает все замечания, независимо от фильтра.</p><p>Для сверки по номерам вставьте каталоги ИЧ и РД в разделе «Сверить координаты и высоты». В каждой строке нужны исходный номер точки, X (север), Y (восток), H на той же поверхности. Раздел «Комплект и ZIP» проверяет список файлов архива. Подписи и содержание документов проверьте отдельно. Результат предварительный. Авточекер не отправляет документы на портал.</p>'
     + '<h3>Сверка НО и ЭС</h3><p>Откройте съёмку, геоподоснову и через «РД (проект)» DXF в тех же координатах, в метрах. Проверьте слои осей и опор. Вкладка «Контроль» показывает отклонения съёмки от проекта и ИЧ от исходных выездов. В плане считается расстояние, по высоте — абсолютная разность для проверки и знаковая для отчёта. Рабочие допуски 60 и 10 см применяются отдельно по каждой величине. Нулевую Z плоского проекта не считаем высотной отметкой. Проверьте, что сравниваете одноимённые поверхности. Вкладка не заменяет проверку МГГТ.</p><p>Без пары — часть проекта ещё не снята или требуется уточнить привязку. Для нового этапа добавляйте съёмку в тот же объект. Старые номера пикетов сохраняются, при смене направления выполняется перенумерация. Рабочий ZIP содержит DXF каждого листа, каталог с высотами и CSV сверки.</p><h3>Сдача МГГТ</h3><p>Кнопка «Сдача МГГТ · PDF и ZIP» проверяет все листы и создаёт векторный PDF с каталогом и ведомостью. Перед сборкой архива укажите дату подачи, границы участка и документы. ЭП проверяйте отдельно. Отправки на портал нет.</p>'
     + '<h3>Коды и сокращения</h3><p>Откройте «Коды», чтобы проверить, как программа прочитает TXT, или добавить свои варианты. В «Кодах и связях» под списком съёмок можно выбрать сеть и способ соединения отдельно для каждого файла. Если связей нет, в режиме «Авто» программа предлагает соединить допкоды с последовательными номерами. Проверьте длину и разрывы. Для работы только с указанными связями выберите «Только связи ..».</p>'
     + '<h3>ГНБ по трубе и подоснове</h3><p>Для отдельной трубы с абсолютными H нажмите «ГНБ по трубе и подоснове». Проверьте диаметр, тип съёмки, направление от точки входа и длину штанги. Загрузите DXF геоподосновы. ИЧ ищет пикеты и числовые подписи на слоях рельефа. Проверьте слой и источники в ведомости. При необходимости введите землю вручную. Протокол доступен, когда по всей трассе есть корректные отметки. Уклон и глубина до оси на конце каждого интервала рассчитаны по профилю. Перед использованием сверьте результат с журналом бурения.</p>'
     + '<h3>Труба без глубин в номерах</h3><p>Для отдельного участка начните с 4028 и продолжайте кодом 4028.. В «Характеристиках трубы» проверьте наружный диаметр и типы H. «Низ» означает наружный низ трубы, «Лоток» — внутренний. Для пересчёта лотка в верх укажите толщину стенки. Верх и низ вычисляются заново по исходным отметкам. Высоты земли можно ввести по точкам. Съёмки с глубинами локатора обрабатываются в режиме ГНБ.</p>'
-    + '<h3>Какие сети</h3><p>Сеть определяется по кодам «Абриса». Сейчас ИЧ строится для <b>телефонной канализации</b> (план, профиль, ведомость колодцев, сверка с проектом) и для <b>кабеля НО / ЭС</b> (план с опорами, трубами и футлярами, ведомость участков). Для <b>закрытого перехода ГНБ</b> — профиль с таблицей, план с длинами, сечения 1-1 и 2-2 с кабелями, штамп, каталог (№, X, Y, H) и протокол бурения. Остальные сети — кабельная канализация, кабельная линия, водопровод, теплосеть, канализация, газопровод, водосток — доступны для предпроверки точек и характеристик. Отдельные листы этих сетей пока не строятся. Если в съёмке несколько сетей, выберите нужную слева.</p>'
+    + '<h3>Какие сети</h3><p>Сеть определяется по кодам «Абриса». Сейчас ИЧ строится для <b>телефонной канализации</b> (план, профиль, ведомость колодцев, сверка с проектом) и для <b>кабеля НО / ЭС</b> (план с опорами, трубами и футлярами, ведомость участков). Для <b>закрытого перехода ГНБ</b> — профиль с таблицей, план с длинами, сечения 1-1 и 2-2 с кабелями, штамп, каталог (№, X, Y, H) и протокол бурения. Остальные сети — кабельная канализация, кабельная линия, водопровод, теплосеть, канализация, газопровод, водосток — доступны для предпроверки точек и характеристик. Для схем и каталогов нажмите «По линиям». Если в съёмке несколько сетей, выберите нужную слева.</p>'
     + '<h3>Какая нужна съёмка</h3><p>DXF с блоками точек <b>_block2</b> (атрибуты №, H, TXT) или полевой файл .are / .pco. Коды — по «Абрису»:</p>'
     + '<table class="sum"><tr><th>Код</th><th>Доп. код</th><th>Что это</th></tr><tr><td>476</td><td>_kks-2, _kks-3, _2,99x1,60</td><td>обечайка, центр колодца; тип или размер камеры</td></tr><tr><td>47</td><td>_np / _vp</td><td>низ / верх плиты</td></tr><tr><td>99</td><td></td><td>дно колодца</td></tr><tr><td>478</td><td>_1d110, _24d125</td><td>верх трубы; число и диаметр труб</td></tr><tr><td>4028</td><td>_1d325</td><td>верх футляра; участок — футляр, если оба конца 4028</td></tr><tr><td>4028 / 4028..</td><td>номер «2-1.36»</td><td>ГНБ: земля над трубой и глубина локатора до оси; без глубины — верх трубы в приямке</td></tr></table>'
     + '<p>Связи: <b>..</b> — с предыдущей точкой, <b>..N</b> — с точкой N, <b>..,N</b> — с предыдущей и с N. В ТК трубы должны начинаться и заканчиваться у колодцев (ближе 2 м от обечайки).</p>'
@@ -1371,7 +1506,7 @@ function showHelp() {
     + '<p>Таблицы проектных значений сохраняются вместе с проектом ИЧ.</p>'
     + '<h3>Проекты ИЧ и несколько съёмок</h3><p>Когда вы открываете съёмку, создаётся <b>проект ИЧ</b> — он сохраняется в браузере сам вместе с геоподосновой, PDF, таблицами и данными объекта. Кнопка «Проекты» вверху показывает список сохранённых проектов.</p><p>Объект снят не весь — откройте проект позже и нажмите <b>«Добавить съёмку…»</b>: новые точки дополнят ИЧ. Номера в новой съёмке могут повторяться — на ИЧ они сдвигаются на 1000, 2000… Точки разных съёмок ближе 10 см (допуск меняется) считаются одной: трасса продолжается от переснятой точки. Одноимённая съёмка добавляется отдельным этапом, точные повторы пропускаются. Для замены выезда используйте ↻. Галочка временно выключает съёмку.</p><p>Кнопка «В файл» сохраняет проект файлом .ich.json — про запас и для другого компьютера (оси РД сохранятся, геоподоснову и PDF там откройте заново). Браузер может очистить данные сайта, поэтому важные проекты держите и в файле.</p>'
     + '<h3>О программе</h3><p>«' + I.APP.name + '», версия ' + I.APP.version + '. Программа для ЭВМ: исполнительные чертежи по геодезической съёмке.</p><p>Автор и правообладатель: <b>' + I.APP.author + '</b> (псевдоним). © ' + I.APP.year + '. Все права защищены.</p><p class="fine">Отпечаток автора: <code style="word-break:break-all">' + I.APP.authorMark + '</code>. Это контрольная сумма от настоящего имени автора и секретной фразы: по ней имя не узнать, но автор может подтвердить своё авторство, назвав их.</p><p>Программа охраняется авторским правом как программа для ЭВМ (часть четвёртая Гражданского кодекса РФ). Использование, копирование, изменение и распространение программы и её частей допускаются только с разрешения автора. Сведения об авторе и отпечаток автора удалять и изменять запрещено.</p><p class="fine">Бланки, штампы и образцы оформления организаций принадлежат их правообладателям и в состав авторских прав на программу не входят. Сторонних библиотек в программе нет.</p>'
-    + '<h3>Что пока не умеет</h3><p>Ответвления трассы, развёртки колодцев, линию земли и пересечения с коммуникациями (нужна геоподоснова), рамку и штамп для ТК. Проект в PDF доступен для ручной сверки.</p>'
+    + '<h3>Что пока не умеет</h3><p>Для ТК в обычном режиме пока нет профиля ответвлений, развёрток колодцев, рамки и штампа. Проект в PDF доступен для ручной сверки.</p>'
     + '</div></div>';
   document.body.appendChild(v); v.onclick = e => { if (e.target === v || e.target.id === 'hx') v.remove(); };
 }

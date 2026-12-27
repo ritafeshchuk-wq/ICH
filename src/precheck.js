@@ -221,7 +221,18 @@ function evaluate(S,pack,cache){
   if(data.uncertain.size)all('warning','КК и НО','В одной цепочке есть признаки двух сетей. Проверьте т. '+[...data.uncertain].map(p=>p.n).join(', ')+'.');
   if(!S.geo?.G)all('warning','Геоподоснова','Загрузите DXF подосновы для проверки размещения чертежа.');
   else if(current?.D && !current.D.geoN)all('warning','Геоподоснова','В окне открытого чертежа нет элементов подосновы. Проверьте координаты.');
-  if(S.err&&net?.kind)all('error','Построение',S.err);
+  if(S.err&&net?.kind)all('error',S.set?.splitRoutes?'ИЧ в обычном режиме':'Построение',S.err);
+  if(S.set?.splitRoutes){
+    try{
+      const m=I.splitRoutes(S,data);
+      if(!m.lines.length)all('error','Разбивка','Нет линий со связями. Проверьте выезды и коды точек.');
+      else {
+        all('info','Разбивка','Магистралей '+m.parts.length+', линий '+m.lines.length+', отрезков '+m.edgeCount+'. Сумма длин в плане '+fmt(m.length)+' м. Для сверки используйте исходные номера точек каждого выезда.');
+        all('manual','Линии','Проверьте выбор магистралей и направление. Точка 1 каждого ответвления совпадает с узлом родительской линии. Раздельная нумерация выбрана в проекте ИЧ.');
+      }
+      for(const msg of m.warn)all('warning','Разбивка',msg);
+    }catch(e){all('error','Разбивка',e.message);}
+  }
   if(current?.kind==='line'){
     try{
       // Объект не меняется за время одного открытия диалога.
@@ -393,5 +404,5 @@ function evaluate(S,pack,cache){
   const counts=Object.fromEntries(Object.keys(LEVELS).map(k=>[k,issues.filter(x=>x.level===k).length]));
   return {issues,groups,counts,bores};
 }
-Object.assign(I,{precheck:evaluate,checkTypes:TYPES,checkFields:FIELDS,checkLevels:LEVELS,checkSources:PRECHECK_SOURCES,checkPairs:pairLimits,checkCatalog:catalog,zipEntries});
+Object.assign(I,{precheck:evaluate,surveySections:sections,checkTypes:TYPES,checkFields:FIELDS,checkLevels:LEVELS,checkSources:PRECHECK_SOURCES,checkPairs:pairLimits,checkCatalog:catalog,zipEntries});
 })();
