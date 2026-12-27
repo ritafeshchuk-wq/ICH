@@ -1254,3 +1254,105 @@ test('Разные коммуникации. Тепловой канал, лот
   assert.equal(data().ducts.length,0);
   assert.ok(!I.buildRouteSheet(data().sheets[0]).D.e.some(e=>e.l==='ИЧ_Канал_профиль'));
 });
+test('Камеры. Смещение люков, хорда разреза и отдельные высоты арматуры',()=>{
+  const {I,S,nodes}=app();nodes.get('complexDemo').onclick();
+  const data=()=>I.fullRoutes(S,I.splitRoutes(S)),pkg=data(),n=pkg.nodes[0];
+  assert.equal(pkg.nodes.length,4);assert.equal(n.lids.length,3);assert.equal(n.devices.length,2);
+  assert.equal(n.issues.length,0);assert.equal(n.lids[1].Y,1841.08);assert.equal(n.lids[1].X,930);
+  assert.equal(I.equipment.cuts(n,0,1.8).length,1);assert.equal(I.equipment.cuts(n,Math.PI,1.8).length,0);
+  const page=I.buildRouteSheet(pkg.sheets[0]).D.e;
+  assert.equal(page.filter(e=>e.l==='ИЧ_Люки').length,5);
+  assert.equal(page.filter(e=>e.l==='ИЧ_Камеры_профиль'&&e.weight===.54).length,4);
+  const f=n.cfg.lids[0];f.v=.24;
+  const [cut]=I.equipment.cuts(data().nodes[0],0,1.8);
+  assert.ok(Math.abs(cut.right-cut.left-.64)<1e-8);
+  f.X=930.92;f.Y=1840;n.cfg.angle=90;
+  const h=data().nodes[0].lids[1];assert.ok(Math.abs(h.u-.92)<1e-7&&Math.abs(h.v)<1e-7);
+  delete f.X;assert.ok(data().nodes[0].warn.some(x=>x.includes('обе координаты')));
+  assert.equal(S.raw.length,12);
+});
+test('Камеры. Пересечения горловин, грани и недопустимые отметки арматуры',()=>{
+  const {I,S,nodes}=app();nodes.get('complexDemo').onclick();
+  const get=()=>I.fullRoutes(S,I.splitRoutes(S)).nodes[0],cfg=get().cfg;
+  cfg.lids[0].u=.12;cfg.lids[1].v=1.3;cfg.devices[0].z=142;cfg.devices[1].u=1.75;
+  const n=get();
+  for(const key of ['пересечение','внутренний контур','ось вне','монтажная длина'])assert.ok(n.errors.some(x=>x.includes(key)),key);
+  assert.equal(I.equipment.cuts(n,0,1.8).length,0);
+  assert.ok(I.precheck(S).issues.some(a=>a.level==='error'));
+  assert.ok(I.equipment.draw(n).draft);
+});
+test('Каналы. Грани, плавное изменение по расстоянию и обе стороны ступени при смене направления',()=>{
+  const {I,S,nodes}=app();nodes.get('complexDemo').onclick();
+  const data=()=>I.fullRoutes(S,I.splitRoutes(S)),pkg=data(),d=pkg.ducts[0];
+  assert.equal(d.issues.length,0);assert.equal(d.sections.length,3);assert.equal(d.trace.length,7);
+  assert.equal(d.trace[0].sec.code,'К1.1');assert.equal(d.trace[1].sec.W,2.62);assert.equal(d.trace[2].sec.W,2.76);
+  const [a,b]=d.trace.slice(4,6);
+  assert.ok(b.jump&&b.st===a.st&&b.slope==null);
+  assert.ok(Math.abs(b.floor-a.floor-.25)<1e-7);
+  assert.equal(a.sec.cells.length,2);assert.equal(b.sec.cells.length,1);
+  const e=I.buildRouteSheet(pkg.sheets[0]).D.e;
+  assert.equal(e.filter(q=>q.l==='ИЧ_Сечения'&&q.t==='T').length,3);
+  assert.ok(e.some(q=>q.l==='ИЧ_Канал_профиль'&&q.p[0][0]===q.p[1][0]&&q.p[0][1]!==q.p[1][1]));
+  assert.equal(I.drawRoom(pkg.nodes[0]).D.e.filter(q=>q.l==='ИЧ_Перегородки').length,2);
+  const part=pkg.model.parts[0];I.chooseTrunk(S,part,part.to,part.from);
+  const back=data(),rev=back.ducts[0];
+  assert.equal(rev.issues.length,0);assert.equal(rev.trace[1].sec.code,'К1.3');assert.equal(rev.trace[2].sec.code,'К1.2');
+  for(const [i,t] of d.trace.entries()){
+    const u=rev.trace.at(-i-1);
+    assert.ok(Math.abs(t.st+u.st-30)<1e-7);
+    assert.ok(Math.abs(t.bottom-u.bottom)<1e-7);
+    assert.ok(Math.abs(t.sec.pipes[0].x+u.sec.pipes[0].x-t.sec.w)<1e-6);
+  }
+  assert.equal(rev.trace.at(-1).sec.pipes[0].cell,2);
+  const first=back.nodes.find(n=>n.key===pkg.nodes[0].key);
+  assert.ok(Math.abs(first.ports[0].ribs[0][0]-.9)<1e-6);
+});
+test('Каналы. Запрет выдуманной перегородки и контроль изоляции в своей секции',()=>{
+  const {I,S,nodes}=app();nodes.get('complexDemo').onclick();
+  const read=()=>I.fullRoutes(S,I.splitRoutes(S)),d=read().ducts[0],f=d.sections[2].f;
+  f.mode='linear';
+  const p=read();
+  assert.ok(p.ducts[0].issues.some(t=>t.includes('плавного перехода')));
+  assert.equal(p.ducts[0].trace[4].join,false);
+  assert.ok(I.buildRouteSheet(p.sheets[0]).D.e.every(q=>q.l!=='ИЧ_Канал_план'||!(q.p[0][0]===1859&&q.p[1][0]===1865)));
+  f.mode='step';d.cfg.pipes='Т1 219 60 1,03 0,55 1';
+  assert.ok(read().ducts[0].issues.some(t=>t.includes('перегородку')));
+  d.cfg.cells='1 0,2 0,7 0,2 0,4';d.cfg.W=3;d.cfg.pipes='Т3 110 20 0,2 0,3 3';
+  assert.equal(read().ducts[0].sections[0].pipes[0].cell,3);
+  d.cfg.cells='1 0,2';
+  assert.equal(read().ducts[0].sections[0].valid,false);
+  assert.ok(I.heat.pages(read().ducts[0]).every(p=>p.draft));
+});
+test('Редактор. Создание, ввод и удаление люков, арматуры и сечений по устойчивым ключам',()=>{
+  const {I,S,nodes,document}=app();nodes.get('complexDemo').onclick();
+  const data=()=>I.fullRoutes(S,I.splitRoutes(S)),p=data(),d=p.ducts[0],n=p.nodes[0];
+  let dirty=0;
+  const update=()=>dirty++,noop=()=>{};
+  for(const set of ['lids','devices']){
+    const make=dataset=>({dataset:{kit:1,set,index:'2',...dataset}});
+    const add=make({action:'add'}),edit=make({col:'name'}),del=make({action:'delete'});
+    document.querySelectorAll=q=>q==='[data-kit]'?[add,edit,del]:[];
+    I.equipment.bind(S,p,update,noop,noop);
+    add.onclick();edit.value='АБ';edit.oninput();
+    assert.equal(data().nodes[0].cfg[set].at(-1).name,'АБ');
+    assert.equal(n.cfg.confirmed,false);del.onclick();assert.equal(n.cfg[set].length,2);
+  }
+  const add={dataset:{duct:1,station:2}},edit={dataset:{heat:1,section:2,col:'W'},value:'3,15'};
+  document.querySelectorAll=q=>q==='[data-duct]'?[add]:q==='[data-heat]'?[edit]:[];
+  I.heat.bind(S,p.sheets[0],update,noop,noop);add.onclick();edit.oninput();
+  assert.equal(data().ducts[0].sections[1].W,3.15);assert.equal(d.cfg.confirmed,false);
+  add.dataset.remove='1';I.heat.bind(S,data().sheets[0],update,noop,noop);add.onclick();
+  assert.equal(data().ducts[0].sections.length,3);assert.equal(dirty,9);
+});
+test('Полный комплект. Обзор узлов, приложения, три сечения, общий PDF и ZIP',()=>{
+  const {I,S,nodes,window,root,api}=app();nodes.get('complexDemo').onclick();
+  assert.match(root.html,/Добавить люк/);assert.match(root.html,/Плавно от предыдущего/);
+  nodes.get('kitView-1').onclick();assert.ok(S.routeD.e.some(e=>e.l==='ИЧ_Арматура'));
+  nodes.get('seeHeat-1-2').onclick();assert.ok(S.routeD.e.some(e=>e.l==='ИЧ_Канал_разрез'));
+  const count=()=>{nodes.get('rtPDF').onclick();return Buffer.from(window.saved.bytes).toString('latin1').match(/\/Type \/Page\b/g).length;};
+  assert.equal(count(),13);nodes.get('rtZip').onclick();
+  const list=I.zipEntries(window.saved.bytes).map(e=>e.name);
+  assert.equal(list.length,27);assert.equal(list.filter(t=>t.startsWith('Оборудование_')).length,8);
+  assert.equal(list.filter(t=>t.startsWith('Канал_')).length,6);
+  S.set.roomDetails=false;api.render();assert.equal(count(),5);
+});

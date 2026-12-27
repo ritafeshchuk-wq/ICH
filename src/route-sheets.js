@@ -186,7 +186,7 @@ function geometry(s){
     x0=Math.min(x0,n.p.x-R);x1=Math.max(x1,n.p.x+R);y0=Math.min(y0,n.p.y-R);y1=Math.max(y1,n.p.y+R);
   }
   for(const d of s.ducts)if(d.valid)for(const {p} of d.rows){
-    x0=Math.min(x0,p.x-d.W);x1=Math.max(x1,p.x+d.W);y0=Math.min(y0,p.y-d.W);y1=Math.max(y1,p.y+d.W);
+    x0=Math.min(x0,p.x-d.maxWidth);x1=Math.max(x1,p.x+d.maxWidth);y0=Math.min(y0,p.y-d.maxWidth);y1=Math.max(y1,p.y+d.maxWidth);
   }
   const sizes=[[420,297,'А3'],[594,420,'А2'],[841,594,'А1'],[1189,841,'А0']];
   const [W,H,format]=sizes.find(([w,h])=>rows.length<=Math.floor((h-130)/6)&&
@@ -194,7 +194,7 @@ function geometry(s){
   const blocks=Math.ceil(rows.length/Math.floor((H-130)/6));
   const width=W+(blocks-1)*192;
   const left=18,right=W-202,top=39,bottom=Math.max(Math.round(H*.44),Math.min(Math.round(H*.49),Math.ceil((y1-y0)*2+60)));
-  const ratio=Math.max((x1-x0)/(right-left-24),(y1-y0)/(bottom-top-20))*1000;
+  const ratio=Math.max((x1-x0)/(right-left-(s.ducts.length?20:24)),(y1-y0)/(bottom-top-20))*1000;
   const scale=ratio<=90?100:ratio<=200?200:scaleFor(Math.max(500,ratio));
   const k=1000/scale;
   const X0=(x0+x1)/2-(left+right)/(2*k),Y0=(y0+y1)/2-(H-(top+bottom)/2)/k;
@@ -252,7 +252,8 @@ function buildSheet(s){
     if(length<22)continue;
     let angle=Math.atan2(p.y-a.y,p.x-a.x);
     if(Math.cos(angle)<0)angle+=Math.PI;
-    D.text(L.dims,fmt(r.ds,2),(a.x+p.x)/2+Math.sin(angle)*3.1/k,(a.y+p.y)/2-Math.cos(angle)*3.1/k,2/k,angle*180/Math.PI,1,blue);
+    const dimOff=Math.max(3.1,...s.ducts.filter(d=>d.rows.includes(r)&&d.rows.includes(rows[i-1])).map(d=>d.maxWidth*k/2+2.6));
+    D.text(L.dims,fmt(r.ds,2),(a.x+p.x)/2+Math.sin(angle)*dimOff/k,(a.y+p.y)/2-Math.cos(angle)*dimOff/k,2/k,angle*180/Math.PI,1,blue);
     D.e.at(-1).halo=true;
   }
   const i0=D.e.length;
@@ -275,8 +276,8 @@ function buildSheet(s){
   const hx=scale('h',required);
   let min=Infinity,max=-Infinity;
   for(const r of rows)for(const z of [r.z,r.ground,r.blockLow])if(finite(z)){min=Math.min(z,min);max=Math.max(z,max);}
-  for(const {n} of rp.items){min=Math.min(min,n.floor);max=Math.max(max,n.rim);}
-  for(const d of s.ducts)for(const t of d.stations)if(t.ready){min=Math.min(min,t.bottom);max=Math.max(max,t.roof);}
+  for(const {n} of rp.items){min=Math.min(min,n.floor);max=Math.max(max,n.rim,...n.lids.filter(t=>t.valid).map(t=>t.rim));}
+  for(const d of s.ducts)for(const t of d.trace)if(t.ready){min=Math.min(min,t.bottom);max=Math.max(max,t.roof);}
   const hasHeight=finite(min);
   if(!hasHeight)min=max=0;
   const vz=scale('v',Math.max(10,(max-min+.2)*1000/(bottom-profileTop-10)));
@@ -332,7 +333,7 @@ function buildSheet(s){
       else D.circle(L.profile,X(x),Y(yy(r.z)),.72/k,blue);
     }
   }
-  I.roomProfile(rp,xSt,yy,rule,label);I.heat.profile(s,xSt,yy,rule);
+  I.roomProfile(rp,xSt,yy,rule,label);I.heat.profile(s,xSt,yy,rule,label);
   D.box.profile=box(A-2,U+1,B+2,bottom+41);
   // Ведомость расположена рядом с планом и профилем. Для длинного хода
   // добавляем колонки на том же листе без потери точек или сброса номеров.
@@ -383,7 +384,7 @@ function buildSheet(s){
   const free=Math.floor((H-50-endY-31)/5.2);
   const items=unique(rows.map(r=>r.mark));
   let itemIndex=5;
-  for(const d of s.ducts)if(itemIndex<free+4)tableNote(d.name+'   '+(d.cfg.type||'Канал')+'   /   в свету '+fmt(d.w,3)+' × '+fmt(d.h,3)+' м   /   '+d.pipes.map(p=>p.mark+' Ø'+p.diam).join(', '),itemIndex++,blue);
+  for(const d of s.ducts)if(itemIndex<free+4)tableNote(d.name+'   '+(d.cfg.type||'Канал')+(d.complex?'   /   сечения '+d.sections.map(q=>q.code).join(', '):'   /   в свету '+fmt(d.w,3)+' × '+fmt(d.h,3)+' м   /   '+d.pipes.map(p=>p.mark+' Ø'+p.diam).join(', ')),itemIndex++,blue);
   for(const q of items.slice(0,Math.max(0,free+4-itemIndex))){
     const ids=rows.filter(r=>r.mark===q).map(r=>r.no);
     tableNote('Т. '+(ids.length>1&&ids.at(-1)-ids[0]+1===ids.length?ids[0]+'–'+ids.at(-1):trim(ids.join(', '),30))+'   /   '+q,itemIndex++);

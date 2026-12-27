@@ -312,3 +312,10 @@ svg.draw .pipePlan polyline:first-child{stroke-width:2}
 #fsRooms button{margin:5px 0}
 .roomChoice,#fsRooms textarea,.heatFields textarea{width:100%;max-width:100%;font-size:14px;box-sizing:border-box;padding:6px;border-radius:4px;border:1px solid var(--line);margin:5px 0;background:#fff;color:inherit}
 #fsRooms textarea,.heatFields textarea{resize:vertical;font-variant-numeric:tabular-nums}
+
+#fsDucts details{margin:8px 0;padding:7px 0 0 9px;border-left:2px solid #aebaca}
+#fsDucts summary{cursor:pointer;overflow-wrap:anywhere}
+#fsDucts .fld{font-size:12px;margin:6px 0}
+#fsDucts .fld>input{width:100%;min-width:0;box-sizing:border-box}
+#fsDucts button{margin:5px 4px 5px 0}
+#fsDucts .rtEnds{align-items:end}

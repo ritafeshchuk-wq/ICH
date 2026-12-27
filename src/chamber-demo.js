@@ -164,3 +164,36 @@ window.ICH.utilityDemo=function(S){
       roofs,W:2.2,w:1.8,h:1.2,top:.18,base:.2,pipes:'Т1 219 60 0,48 0,55\nТ2 219 60 1,32 0,55'};
   }
 };
+
+// Пример для проверки нескольких горловин, арматуры и переходов канала.
+// Номера, координаты, размеры и высоты условные.
+window.ICH.complexDemo=function(S){
+  const I=window.ICH;
+  I.utilityDemo(S);
+  S.raw=S.raw.slice(0,12);S.parsed=I.parsePoints(S.raw);
+  S.file='Люки, арматура и каналы';S.set.roomDetails=true;
+  Object.assign(S.obj,{object:'Теплосеть и водопровод. Обмеры камер и переходы канала',projNo:'ИС-03-У',ks:'УЧ-03'});
+  const data=I.fullRoutes(S,I.splitRoutes(S)),[a,b,c,e]=data.nodes,d=data.ducts[0],r=d.rows;
+  const hatch=(name,u,v,rim,diam=.7)=>({name,u,v,diam,rim,ground:rim});
+  const valve=(name,kind,pipe,dn,u,v,z,top,angle,length,mark)=>({name,kind,pipe,dn,u,v,z,top,angle,length,mark});
+  a.cfg.lidName='Вход';
+  a.cfg.lids=[hatch('Монтажный',1.08,0,131.808,.8),hatch('Обслуживание',-.96,.77,131.835)];
+  a.cfg.devices=[valve('ЗД-01','gate','Т1',200,.46,.55,130.128,130.84,0,.4,'Ручная'),
+    valve('ЗТ-02','disc','Т2',200,.64,-.63,130.128,130.65,0,.28,'Редукторная')];
+  b.cfg.lids=[hatch('Западный',-1.28,0,131.65)];
+  b.cfg.devices=[valve('КШ-03','ball','Т1',200,-.57,.42,129.973,130.51,0,.36,'Рычаг'),
+    valve('ЗД-04','gate','Т2',200,.72,-.42,129.973,130.72,0,.4,'Ручная')];
+  c.cfg.lids=[hatch('Северный',.48,.69,132.13,.65)];
+  c.cfg.devices=[valve('КО-01','check','В1',200,-.79,0,130.31,null,0,.32,'Обратный'),
+    valve('ЗД-02','gate','В1',200,.79,0,130.31,131.11,0,.4,'Ручная')];
+  e.cfg.devices=[valve('КП-03','plug','В1',200,-.89,0,130.13,130.5,0,.3,'Рычаг')];
+  const base={W:2.56,w:'',h:1.2,top:.18,base:.2,cells:'1,10 0,16 0,90',pipes:'Т1 219 60 0,53 0,55 1\nТ2 219 60 0,45 0,55 2'};
+  const single={W:d.cfg.W,w:d.cfg.w,h:d.cfg.h,top:d.cfg.top,base:d.cfg.base,pipes:d.cfg.pipes,cells:''};
+  Object.assign(d.cfg,base,{sections:{
+    [r[3].key]:{...base,mode:'linear',W:2.9,h:1.45,cells:'1,32 0,16 1,02',pipes:'Т1 219 60 0,66 0,80 1\nТ2 219 60 0,51 0,80 2'},
+    [r[4].key]:{...single,mode:'step'}
+  }});
+  Object.assign(a.cfg.ports[a.ports[0].key],{span:2.16,divider:'wall'});
+  S.proj.rooms=Object.fromEntries(data.nodes.map(n=>[n.key,n.cfg]));
+  S.routeId=d.sheet;
+};

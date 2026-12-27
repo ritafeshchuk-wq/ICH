@@ -1133,19 +1133,19 @@ function bindSheets(pack,sheet,page,show,out,base){
     if(!sheet||S.routeD!==page.D)show(sheet?.l.id||0);
   };
   if(page)for(const id of ['map','profile','table'])$('#fs-'+id).onclick=()=>{restore();fitView(id);};
-  I.heat.bind(S,sheet,update,refresh,d=>{
+  I.heat.bind(S,sheet,update,refresh,(d,j=0)=>{
     const current=I.fullRoutes(S,pack.model).ducts.find(t=>t.key===d.key);
     if(!current)return refresh();
-    S.routeD=I.heat.draw(current).D;
+    S.routeD=I.heat.draw(current,j).D;
     $('#svg').innerHTML='<g fill="none">'+I.routeSheetSVG(S.routeD)+'</g>';
     fitView('plan');
     const heading=$('.rtLabel');if(heading)heading.textContent='Канал К'+current.id;
     const help=$('.rtLegend');if(help)help.textContent='Чтобы вернуться, выберите линию слева.';
   });
-  I.bindRooms(S,pack,update,refresh,n=>{
+  I.bindRooms(S,pack,update,refresh,(n,kit=false)=>{
     const current=dirty?I.fullRoutes(S,pack.model).nodes.find(t=>t.key===n.key):n;
     if(!current)return refresh();
-    const d=I.drawRoom(current).D;
+    const d=(kit?I.equipment.draw(current):I.drawRoom(current)).D;
     S.routeD=d;
     $('#svg').innerHTML='<g fill="none">'+I.routeSheetSVG(d)+'</g>';
     fitView('plan');
@@ -1165,7 +1165,7 @@ function bindSheets(pack,sheet,page,show,out,base){
   const book=d=>I.fullRouteBook(d,base);
   const pdf=pages=>I.fullRoutePDF(pages);
   const single='Л'+(sheet?.l.id||1);
-  const withRooms=(_d,_s,p,nodes,ducts)=>pdf([...p,...nodes.map(I.drawRoom),...ducts.map(I.heat.draw)]);
+  const withRooms=(_d,_s,p,nodes,ducts)=>pdf([...p,...nodes.flatMap(n=>[I.drawRoom(n),...(n.hasKit?[I.equipment.draw(n)]:[])]),...ducts.flatMap(I.heat.pages)]);
   const archive=all=>compile(false,(data,sheets,pages,nodes,ducts)=>{
     const files=all?[['Ведомости.xlsx',book(data)]]:[];
     for(const [i,p] of pages.entries()){
@@ -1177,9 +1177,14 @@ function bindSheets(pack,sheet,page,show,out,base){
       const detail=I.drawRoom(n), stem='Узел_У'+n.id+(detail.draft?'_Черновик':'');
       files.push([stem+'.dxf',I.toDXF(detail.D)]);
       if(all)files.push([stem+'.pdf',pdf([detail])]);
+      if(n.hasKit){
+        const kit=I.equipment.draw(n),item='Оборудование_У'+n.id+(kit.draft?'_Черновик':'');
+        files.push([item+'.dxf',I.toDXF(kit.D)]);
+        if(all)files.push([item+'.pdf',pdf([kit])]);
+      }
     }
-    for(const d of ducts){
-      const detail=I.heat.draw(d),stem='Канал_Л'+d.sheet+'_К'+d.id+(detail.draft?'_Черновик':'');
+    for(const d of ducts)for(const [i,detail] of I.heat.pages(d).entries()){
+      const stem='Канал_Л'+d.sheet+'_К'+d.id+(d.complex?'.'+(i+1):'')+(detail.draft?'_Черновик':'');
       files.push([stem+'.dxf',I.toDXF(detail.D)]);
       if(all)files.push([stem+'.pdf',pdf([detail])]);
     }
@@ -1417,7 +1422,7 @@ function topBar() {
     (S.set.splitRoutes?'Обычный режим':'По линиям')+'</button>':'<button class="btn rtOpen" id="routeDemo">Пример с ветками</button>';
   return '<header class="top"><div class="brand"><span class="mark">ИЧ</span><span class="sep"></span><span class="sub">исполнительный чертёж<br>по съёмке</span></div>'
     + '<div class="top-info">' + (S.file ? esc(S.file) : 'съёмка → план, профиль, ведомость и сверка с проектом') + '</div>'
-    + '<div class="top-actions"><button class="btn ghost" id="jobs" title="Список сохранённых проектов ИЧ">Проекты</button><button class="btn" id="open">' + (S.job ? 'Добавить съёмку…' : 'Открыть съёмку…') + '</button><button class="btn' + (S.geo ? ' ghost' : '') + '" id="geotop" title="Геоподоснова МГГТ в DXF — обязательна для ИЧ">' + (S.geo ? 'Геоподоснова ✓' : 'Геоподоснова…') + '</button><button class="btn ghost" id="projtop" title="Рабочая документация: PDF для просмотра, DXF для сопоставления трассы, опор и спецификации">РД (проект)…</button>'+routes+'<button class="btn auditLaunch" id="auditOpen" aria-haspopup="dialog">Авточекер</button><button class="btn" id="codesOpen" aria-haspopup="dialog">Коды</button><button class="btn ghost" id="lineDemo">Пример НО</button><button class="btn ghost" id="demo">Пример ТК</button><button class="btn ghost" id="roomDemo">ТК с развёртками</button><button class="btn ghost" id="utilityDemo">Камеры и канал</button><button class="btn ghost" id="help">Справка</button></div></header>'
+    + '<div class="top-actions"><button class="btn ghost" id="jobs" title="Список сохранённых проектов ИЧ">Проекты</button><button class="btn" id="open">' + (S.job ? 'Добавить съёмку…' : 'Открыть съёмку…') + '</button><button class="btn' + (S.geo ? ' ghost' : '') + '" id="geotop" title="Геоподоснова МГГТ в DXF — обязательна для ИЧ">' + (S.geo ? 'Геоподоснова ✓' : 'Геоподоснова…') + '</button><button class="btn ghost" id="projtop" title="Рабочая документация: PDF для просмотра, DXF для сопоставления трассы, опор и спецификации">РД (проект)…</button>'+routes+'<button class="btn auditLaunch" id="auditOpen" aria-haspopup="dialog">Авточекер</button><button class="btn" id="codesOpen" aria-haspopup="dialog">Коды</button><button class="btn ghost" id="lineDemo">Пример НО</button><button class="btn ghost" id="demo">Пример ТК</button><button class="btn ghost" id="roomDemo">ТК с развёртками</button><button class="btn ghost" id="utilityDemo">Камеры и канал</button><button class="btn ghost" id="complexDemo">Люки, арматура и каналы</button><button class="btn ghost" id="help">Справка</button></div></header>'
     + '<dialog id="auditDialog" aria-label="Авточекер ИЧ"></dialog><dialog id="codesDialog" aria-label="Справочник кодов"></dialog>'+authorFooter();
 }
 // ---------- что нужно для корректной ИЧ: подсказка на старте и в работе ----------
@@ -1551,7 +1556,7 @@ function bindTop() {
   };
   if($('#routesOpen'))$('#routesOpen').onclick=switchRoutes;
   if($('#routeDemo'))$('#routeDemo').onclick=openRouteDemo;
-  for(const name of ['roomDemo','utilityDemo'])$('#'+name).onclick=()=>{
+  for(const name of ['roomDemo','utilityDemo','complexDemo'])$('#'+name).onclick=()=>{
     saveJobNow();S.job=null;resetSession();
     if(S.pdf)URL.revokeObjectURL(S.pdf.url);
     S.geo=S.pdf=S.pendingRD=null;

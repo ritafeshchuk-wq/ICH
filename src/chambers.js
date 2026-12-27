@@ -98,6 +98,7 @@ function structure(S,s,r,idx,centers,aux){
     L,W,l,w,rim,ground,slab,roof,floor,hatch,plan,g,defaultCircle,
     section:plan&&levels.every(ok)&&pos(hatch)&&!errors.length,
     widths:plan?(g?g.widths:round?[Math.PI*l]:[l,w,l,w]):[],refs:[],ports:[],warn,errors};
+  I.equipment.attach(n);
   return n;
 }
 function port(n,s,r,q){
@@ -211,6 +212,7 @@ function measures(n){
 }
 function book(pack,sheet){
   if(!pack.nodes?.length)return;
+  I.equipment.book(pack,sheet);
   sheet('Сооружения','Колодцы и камеры','Размеры и отметки в метрах. Угол от востока против часовой стрелки.',
     'Смещение от люка к центру в местных осях u, v. Ссылки на все связанные линии.',
     [9,20,24,33,16,16,19,19,22,22,12,12,12,12,12,12,12,12,12,12,14,65],
@@ -255,7 +257,7 @@ function draw(n){
   };
   const total=n.widths.reduce((x,y)=>x+y,0),height=diff(n.slab,n.floor),deep=diff(n.rim,n.floor);
   const kFor=(r)=>1000/([10,15,20,25,30,40,50,75,100,150,200,250,500,1000,2000].find(x=>x>=r)||5000);
-  const k=n.plan?kFor(1000*Math.max(n.L/91,n.W/50,(n.section?deep:0)/58)):1;
+  const k=n.plan?kFor(1000*Math.max(n.L/91,n.W/50,(n.section?Math.max(deep,...n.lids.filter(t=>t.valid).map(t=>t.rim-n.floor)):0)/58)):1;
   const scale=k=>'М 1:'+Math.round(1000/k);
   const draft=n.demo||n.issues.length||!n.stamp.object||!n.stamp.org||!n.stamp.author;
   box(12,6,413,H-7,7,.38,F);seg(12,26,413,26,5,.42,F);
@@ -283,6 +285,7 @@ function draw(n){
       else box(x-a*k/2,y-b*k/2,x+a*k/2,y+b*k/2,7,.4);
     }
     if(pos(n.hatch)&&n.hatch<=Math.min(n.l,n.w))ring(hx,hy,n.hatch*k/2,30,.32);
+    for(const t of n.lids.slice(1))if(t.plan)ring(hx+t.u*k,hy-t.v*k,t.diam*k/2,30,.32);
     seg(hx-1.6,hy,hx+1.6,hy,30);seg(hx,hy-1.6,hx,hy+1.6,30);
     dim(x-n.L*k/2,47,x+n.L*k/2,47,(n.round?'Ø':'')+fmt(n.L));
     if(!n.round){
@@ -309,8 +312,7 @@ function draw(n){
       const b=n.g?G.ray(n.g,j,0).d*k-j*n.ex*k:wide(n.l)*k;
       ends.push(x+j*a);
       seg(x+j*a,y,x+j*a,T,7,.4);seg(x+j*b,y,x+j*b,B,7,.32);
-      seg(x+j*a,T,off+j*h,T,7,.4);seg(x+j*b,B,off+j*h,B,7,.32);
-      seg(off+j*h,R,off+j*h,B,7,.4);
+      I.equipment.cap(n,j>0?0:Math.PI,a/k+j*n.ex,b/k+j*n.ex,d=>off+j*d*k,Y,seg);
     }
     seg(ends[0],y,ends[1],y,7,.42);seg(off-h,R,off+h,R,30,.6);
     dim(153,R,153,y,fmt(deep));dim(264,B,264,y,fmt(height));
@@ -345,6 +347,10 @@ function draw(n){
           if(n.round&&(cx-half<at||cx+half>x)){
             box(at,y1,wrap(cx+half),y2,5,.35,P);box(wrap(cx-half),y1,x,y2,5,.35,P);
           }else box(cx-half,y1,cx+half,y2,5,.35,P);
+          for(const rib of p.ribs||[])for(const offset of rib){
+            const u=wrap(cx-half+offset*k2);
+            seg(u,y1,u,y2,5,.3,'ИЧ_Перегородки');
+          }
         }else{
           const cols=p.count/p.rows,rad=p.diam*k2/2000;
           for(let index=0;index<p.count;index++){
@@ -377,7 +383,7 @@ function draw(n){
   box(18,203,xx,end,7,.24,F);
   for(let i=1;i<rows.length;i++)seg(18,203+7*i,xx,203+7*i,8,.14,F);
   txt(n.issues.length?n.issues.slice(0,2).join(' / ')+' См. ведомость узлов.':'Номер ввода соответствует красной цифре на плане и развёртке. Высоты по обмерам.',18,H-39,2.24,n.issues.length?1:3,0,384);
-  txt('* Отступ вычислен по направлению линии. Проверьте по эскизу. Ряды блока равномерные. Сложные формы и оборудование оформляют дополнительно.',18,H-33,2.14,7,0,384);
+  txt('* Отступ вычислен по направлению линии. Проверьте по эскизу. Ряды блока равномерные.'+(n.hasKit?' Люки и арматура на листе У'+n.id+' / ОБ.':''),18,H-33,2.14,7,0,384);
   seg(12,H-28,413,H-28,7,.35,F);seg(272,H-28,272,H-7,7,.23,F);
   txt(n.stamp.object,18,H-21.5,2.74,7,0,246);
   txt([n.stamp.org,n.stamp.author,n.stamp.date].filter(Boolean).join('   /   '),18,H-13.5,2.3,7,0,247);
@@ -397,6 +403,11 @@ function map(D,s,win){
       const [x,y]=vec(u+n.ex,v+n.ey,n.angle);
       return [n.p.x+x,n.p.y+y];
     };
+    for(const t of n.lids)if(t.valid||t.plan)temp.circle('ИЧ_Люки',...world(t.u-n.ex,t.v-n.ey),t.diam/2,30);
+    for(const t of n.devices)if(t.valid){
+      const xy=k=>world(t.u-n.ex+k*Math.cos(t.a),t.v-n.ey+k*Math.sin(t.a));
+      temp.line('ИЧ_Арматура',...xy(-t.length/2),...xy(t.length/2),5);
+    }
     if(n.g)for(const path of [n.g.outer,n.g.inner])temp.poly('ИЧ_Габариты',path.map(q=>world(...q)),30,true);
     else for(const [a,b] of [[n.L,n.W],[n.l,n.w]]){
       const shape=n.round?Array.from({length:48},(_,i)=>world(a/2*Math.cos(TAU*i/48),a/2*Math.sin(TAU*i/48))):
@@ -415,7 +426,7 @@ function profileData(s){
       const q=s.rows[i+sign],v=q||s.rows[i-sign];
       const adjust=q?1:-1;
       const dx=(v.p.x-r.p.x)*adjust,dy=(v.p.y-r.p.y)*adjust;
-      return {q,sign,outer:hit(n,dx,dy,true)?.d,inner:hit(n,dx,dy)?.d,p:q&&n.ports.find(t=>t.key===q.key)};
+      return {q,sign,angle:Math.atan2(dy,dx)-n.angle,outer:hit(n,dx,dy,true)?.d,inner:hit(n,dx,dy)?.d,p:q&&n.ports.find(t=>t.key===q.key)};
     });
     if(!sides.every(t=>ok(t.outer)&&ok(t.inner)))continue;
     items.push({n,r,sides,lo:r.st-sides[0].outer,hi:r.st+sides[1].outer});
@@ -431,10 +442,10 @@ function profile({items},X,Y,line,txt){
     const x=X(r.st),y=Y(n.rim),floor=Y(n.floor),slab=Y(n.slab),roof=Y(n.roof);
     line(L,X(lo),floor,X(hi),floor,30,.45);
     line(L,X(r.st-n.hatch/2),y,X(r.st+n.hatch/2),y,30,.54);
-    for(const {q,p,sign,inner,outer} of sides){
+    for(const {q,p,sign,inner,outer,angle} of sides){
       const a=X(r.st+sign*outer),b=X(r.st+sign*inner),h=X(r.st+sign*n.hatch/2);
       line(L,a,floor,a,roof,30,.35);line(L,b,floor,b,slab,30,.2);
-      line(L,a,roof,h,roof,30,.35);line(L,b,slab,h,slab,30,.2);line(L,h,y,h,slab,30,.32);
+      I.equipment.cap(n,angle,outer,inner,d=>X(r.st+sign*d),Y,(...args)=>line(L,...args));
       if(!p||p.error.length)continue;
       for(const z of [p.top,p.bottom,p.mode==='invert'?p.invert:null]){
         if(ok(z)&&z>=n.floor&&z<=n.slab)line(P,a,Y(z),b,Y(z),5,.44);
@@ -463,7 +474,7 @@ function roomTable(s,start,limit,T){
   T('Сооружения   /   обечайка, низ плиты, дно   /   м',start++,5);
   for(const n of s.nodes){
     if(start>=limit-1){T('Полный перечень — в ведомости сооружений.',start++,30);break;}
-    T('У'+n.id+'   '+n.name+'   ·   т. '+s.rows.filter(r=>r.node===n).map(r=>r.no).join(', ')+'   /   '+[n.rim,n.slab,n.floor].map(v=>fmt(v)).join('   /   ')+'   ·   '+measures(n)[0],start++);
+    T('У'+n.id+'   '+n.name+'   ·   т. '+s.rows.filter(r=>r.node===n).map(r=>r.no).join(', ')+'   /   '+[n.rim,n.slab,n.floor].map(v=>fmt(v)).join('   /   ')+'   ·   '+measures(n)[0]+(n.hasKit?'   ·   Лк '+n.lids.length+', А '+n.devices.length:''),start++);
   }
   return start;
 }
@@ -473,7 +484,7 @@ function controls(pack,s){
   const fields=(data,i,j,arr)=>'<div class="rtEnds">'+arr.map(([k,t,ph,list])=>{
     const v=data[k]??'',tag='data-node="'+i+'" data-port="'+j+'" data-k="'+k+'"';
     return '<label class="fld">'+t+(list?'<select '+tag+'>'+list.map(([val,title])=>'<option value="'+esc(val)+'"'+(String(v)===String(val)?' selected':'')+'>'+esc(title)+'</option>').join('')+'</select>':
-      '<input '+tag+' value="'+esc(v)+'" placeholder="'+esc(ph??'')+'" '+(['name','material','type','mat'].includes(k)?'maxlength="36"':'inputmode="decimal"')+'>')+'</label>';
+      '<input '+tag+' value="'+esc(v)+'" placeholder="'+esc(ph??'')+'" '+(['name','material','type','mat','lidName'].includes(k)?'maxlength="36"':'inputmode="decimal"')+'>')+'</label>';
   }).join('')+'</div>';
   const apply='<button class="btn small primary" data-redraw>Обновить чертёж</button>';
   const desc='<p class="fine">Общие узлы на всех линиях. Все обмеры в метрах, Ø труб и зазоры в мм. Укажите Z обечайки в «Отметках профиля» (тип «люк»). Отдельно проверьте угловые точки камер.</p>';
@@ -488,6 +499,7 @@ function controls(pack,s){
         ...(!n.round?[['side','Стена',null,[['','Авто · '+(faces(n)[q?.side]||'—')],...faces(n).map((x,j)=>[j,x])]]]:[]),['offset',n.round?'По дуге':'Отступ от угла',q&&fmt(q.offset)],
         ['top','Верх у стенки'],['low','Низ у стенки'],['invert','Лоток'],['flow','Сток',null,[['','Не задан'],['in','Вход'],['out','Выход']]],
         ['count','Количество',p.code?.n],['diam','Ø трубы, мм',p.code?.d],['rows','Число рядов',p.count===1?'1':''],['gap','Зазор по ширине, мм',p.count===1?'0':''],['span','Ширина канала, м']];
+      if(p.multi)opts.push(['divider','Перегородки',null,[['','Уточнить'],['wall','Доходят до проёма'],['stop','Общий проём']]]);
       return '<details id="port-'+i+'-'+k+'"><summary>Ввод '+k+' · к '+p.tag+' · '+p.face+'</summary>'+
         '<p class="fine">Соседняя точка — '+esc(z?.channel?'верх канала':I.sheetRoles[z?.role])+' '+fmt(z?.z)+'. Укажите собственные отметки у стены. Отступ до центра блока, по умолчанию по направлению линии.</p>'+
         fields(p.cfg,i,k,opts)+apply+'</details>';
@@ -497,17 +509,17 @@ function controls(pack,s){
       (box?'<p class="fine">Ориентир из кода '+esc(box)+' м. Уточните обмером, какие это грани.</p>':'')+
       G.chooser(n)+fields(f,i,0,[['name','Номер по РД',n.name],['type','Тип',n.type],['shape','Форма',null,[['','Авто · '+(n.defaultCircle?'круг':'прямоугольник')],['rect','Прямоугольник / квадрат'],['circle','Круг'],['poly','По вершинам']]],['material','Материал'],
         ['L','Длина / Ø снаружи'],['W','Ширина снаружи'],['l','Длина / Ø в свету'],['w','Ширина в свету'],
-        ['hatch','Ø горловины, м'],['angle','Поворот, °','0'],['ex','Смещение u','0'],['ey','Смещение v','0'],
+        ['lidName','Лк1 · обозначение','Основной'],['hatch','Ø горловины, м'],['angle','Поворот, °','0'],['ex','Смещение u','0'],['ey','Смещение v','0'],
         ['roof','Верх плиты',hint('roof')],['slab','Низ плиты',hint('slab')],['floor','Дно / пол',hint('floor')]])+
       '<p class="fine">Для круга заполните два диаметра, ширины оставьте пустыми. Ось u от востока против часовой стрелки, v перпендикулярно влево. Смещения от люка к центру. Грани А, Б, В, Г от нижнего левого угла против часовой стрелки, для круга от +u.</p>'+
       (f.shape==='poly'?'<p class="fine">Многоугольник. Задайте каждую вершину парой u v через пробел от центра люка в метрах. По одной на строку, обход против часовой стрелки. При u на восток вводите ΔY ΔX. Габариты и смещение вычисляются по вершинам. Обновите чертёж перед привязкой вводов.</p>'+
         [['outer','Наружный контур'],['inner','Контур в свету']].map(([key,title])=>'<label class="fld">'+title+'<textarea rows="5" data-node="'+i+'" data-port="0" data-k="'+key+'">'+esc(f[key]||'')+'</textarea></label>').join(''):'')+
-      n.ports.map(portHtml).join('')+
+      n.ports.map(portHtml).join('')+I.equipment.controls(n)+
       '<label class="rtOption"><input type="checkbox" data-node="'+i+'" data-port="0" data-k="confirmed"'+(f.confirmed?' checked':'')+'>Обмеры и вводы проверены</label>'+apply+
       n.issues.map(t=>'<p class="issue">'+esc(t)+'</p>').join('')+'</details>';
   };
   return '<details id="fsRooms" class="rtSettings"><summary>Колодцы и камеры · '+selected.length+'</summary>'+
-    '<label class="rtOption"><input type="checkbox" id="fsRoomPages"'+(pack.detail?' checked':'')+'>Развёртки в комплекте PDF и ZIP</label>'+
+    '<label class="rtOption"><input type="checkbox" id="fsRoomPages"'+(pack.detail?' checked':'')+'>Развёртки в комплекте PDF и ZIP, листы люков и арматуры</label>'+
     desc+'<p class="fine">Масштабы профиля по РД для листов с узлами. Введите знаменатель. Если лист мал, программа предупредит и уменьшит изображение.</p>'+
     fields(pack.sheets[0].commonScales,0,0,[['h','Горизонтальный','Авто'],['v','Вертикальный','Авто']])+
     (s?'<p class="fine">Для Л'+s.l.id+' можно задать другие масштабы. Пустое поле оставляет общий масштаб.</p>'+
@@ -522,6 +534,7 @@ function bind(S,pack,update,refresh,show){
     const d=document.querySelector(key);if(!d)return;d.open=true;
     for(const id of opened){const el=document.querySelector('#'+id);if(el)el.open=true;}
   };
+  I.equipment.bind(S,pack,update,repaint,show);
   const page=document.querySelector('#fsRoomPages');
   if(page)page.onchange=()=>{S.set.roomDetails=page.checked;update();repaint();};
   document.querySelectorAll('[data-redraw]').forEach(b=>b.onclick=repaint);
